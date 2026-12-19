@@ -1,0 +1,91 @@
+"""Manage only the AI module slots, independent of the server translation hook."""
+import hashlib
+import marshal
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from . import frozen_host as host
+from .paths import ROOT
+
+MODULES = ("ygo_ai.search.simulator", "ygo_ai.search.evaluate", "ygo_engine.hidden",
+           "ygo_host.duel.sim_opponent", "ygo_host.duel.native_sim", "ygo_host.duel.simulator")
+STOCK = "d3c6a137448a7a1908b02e23944036e8b1469ecbd98db2a08d4b04461e6e23fe"
+V3 = "084aec337acc46922ab5bda440aacb65b7ec50dfa94080623badd02c80d1c660"
+V4 = "78e2ee2d7fc5053cd37260b161dddbabfc187f8ec9f4d2851b6f95ad80477b34"
+PLUS = "7bfc6ef206c378c510bb4a08fa2d7baf9c001c11512c852f3c841094456135bc"
+
+
+def slots(binary):
+    start = binary.rindex(b"PYZ\0")
+    index = start + int.from_bytes(binary[start+8:start+12], "big")
+    entries = dict(marshal.loads(binary[index:]))
+    for name in MODULES:
+        _, offset, size = entries[name]
+        if offset < 12 or start + offset + size > index:
+            raise ValueError("AI 模块位置无效")
+        yield slice(start + offset, start + offset + size)
+
+
+def fingerprint(binary):
+    return hashlib.sha256(b"".join(binary[s] for s in slots(binary))).hexdigest()
+
+
+def status():
+    try:
+        value = fingerprint(host.HOST.read_bytes())
+    except (OSError, KeyError, ValueError, EOFError):
+        return "无法识别"
+    return {STOCK: "原版", V3: "V3", V4: "V4", PLUS: "V4"}.get(value, "未支持的版本")
+
+
+# The packaged game and the launcher use different Python bytecode versions.
+COMPILER = """
+import ctypes, os, sys
+internal = sys.argv[1]
+directory = os.add_dll_directory(internal)
+runtime = ctypes.CDLL(os.path.join(internal, 'python314.dll'))
+runtime.Py_SetPath(os.pathsep.join((os.path.join(internal, 'base_library.zip'), internal)))
+runtime.Py_Initialize()
+sys.exit(runtime.PyRun_SimpleString(b"exec(open('build.py','rb').read())") != 0)
+"""
+
+
+def build(original):
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        (work / "original.tmp").write_bytes(original)
+        for name in ("build.py", "hybrid.py"):
+            shutil.copyfile(ROOT / "ai" / name, work / name)
+        subprocess.run([sys.executable, "-c", COMPILER, str(host.HOST.parent / "_internal")],
+                       cwd=work, check=True)
+        result = (work / "strong.tmp").read_bytes()
+        if fingerprint(result) != PLUS:
+            raise ValueError("AI 模块重建校验失败")
+        return result
+
+
+def change(enable):
+    current = host.HOST.read_bytes()
+    version = fingerprint(current)
+    if version not in (STOCK, V3, V4, PLUS):
+        raise ValueError("不支持此 AI 版本")
+    if (enable and version in (V4, PLUS)) or (not enable and version == STOCK):
+        return
+    backup = host.HOST.with_name("ygo-host.pre-ai-2075.bak")
+    if not backup.exists() and version == STOCK:
+        host._atomic(backup, current)
+    original = backup.read_bytes()
+    if fingerprint(original) != STOCK:
+        raise ValueError("原版 AI 备份校验失败")
+    output = bytearray(current)
+    for dest, src in zip(slots(current), slots(original)):
+        if dest.stop - dest.start != src.stop - src.start:
+            raise ValueError("AI 模块长度不匹配")
+        output[dest] = original[src]
+    result = build(output) if enable else bytes(output)
+    if host.HOST.read_bytes() != current:
+        raise ValueError("主机文件已变化，请重新操作")
+    host._atomic(host.HOST, result)

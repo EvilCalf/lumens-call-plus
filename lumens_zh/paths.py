@@ -4,11 +4,14 @@ import os
 import shutil
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent          # zh-patch/
+ROOT = Path(__file__).resolve().parent.parent          # lumens-call-plus/
 GAME = Path(os.environ.get("LUMENS_ZH_GAME", ROOT.parent))
 if (GAME / "app" / "resources" / "build-info.json").is_file():
     GAME = GAME / "app"
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "ygo-tt-rogue"
+portable_data = GAME.parent / "data" / "ygo-tt-rogue"
+if not (DATA_DIR / "runtime").is_dir() and (portable_data / "runtime").is_dir():
+    DATA_DIR = portable_data
 BACKUP = ROOT / "backup"
 BACKUP_INDEX = BACKUP / "index.json"
 

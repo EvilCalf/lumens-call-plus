@@ -1,6 +1,8 @@
-"""Lumen's Call 汉化补丁.
+"""Lumen's Call Plus 增强包.
 
-    patch.py [menu]        the menu 汉化补丁.bat shows
+    patch.py [menu]        the menu 增强包.bat shows
+    patch.py ai on|off     change only the installed AI
+    patch.py plus|reset    enable or restore both features
     patch.py apply 1|2|3   apply the patch at that level (1 cards, 2 + story/content, 3 + interface)
     patch.py restore       put the game's original files back
     patch.py extract       add new content, UI, host and card effect texts to translations/
@@ -16,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lumens_zh import dicts, frozen_host, jspatch, pyextract, tables, zhdb  # noqa: E402
+from lumens_zh import ai, dicts, frozen_host, jspatch, pyextract, tables, zhdb  # noqa: E402
 from lumens_zh.jslex import Tpl  # noqa: E402
 from lumens_zh.paths import GAME, ROOT, Backups, Game  # noqa: E402
 
@@ -549,6 +551,7 @@ def apply(level):
     _say(f"界面脚本：{files} 个文件，{texts} 处文字，{sites} 处类型/属性名")
     _rotate_misses()
     _say(f"完成：{level} 级汉化。重新启动游戏后生效。")
+    return True
 
 
 def restore(quiet=False):
@@ -714,7 +717,8 @@ def status():
     _say("解包目录:", game.runtime if game.runtime.is_dir() else "无")
     applied = ((game.host_pkg / "zh_hook.py").is_file() if game.host_pkg is not None else frozen_host.installed())
     ui_applied = any((root / "client" / "dist" / "zh-caps.js").is_file() for root in game.roots)
-    _say("补丁状态:", "已安装" if applied else "仅界面" if ui_applied else "未安装")
+    _say("汉化状态:", "已安装" if applied else "仅界面" if ui_applied else "未安装")
+    _say("安装版 AI:", ai.status())
     for name in ("content", "ui", "host", "effects", "system"):
         data = tables.load(name)
         if data:
@@ -722,13 +726,17 @@ def status():
 
 
 MENU = """
-  Lumen's Call 汉化补丁
+  Lumen's Call Plus 增强包
   ---------------------
+  F  安装三级汉化和 V4 强化 AI
+  A  单独启用 V4 强化 AI（模拟时读取玩家手牌）
+  D  仅还原 AI
   1  一级：卡名、卡片效果、系统提示
   2  二级：一级 + 剧情、对话、遗物/诅咒/角色等游戏内容
   3  三级：二级 + 界面文字、主机提示（推荐）
   I  下载全部卡图（cropped / small / full，自动跳过已缓存）
-  R  还原为英文原版
+  R  仅还原汉化
+  X  全部还原
   S  查看状态
   E  提取游戏更新后新增的英文文本到 translations\\
 
@@ -736,14 +744,39 @@ MENU = """
 """
 
 
+def change_ai(enable, both=False):
+    if _game_running():
+        _say("请完全关闭游戏后再操作。")
+        return False
+    game = Game()
+    if enable and (game.version != "0.2.2075" or game.host_pkg is not None):
+        _say("强化 AI 仅适配 0.2.2075 安装版主机。可单独选择汉化。")
+        return False
+    if both and enable and not game.roots:
+        _say("请先启动游戏一次并关闭，以生成汉化资源。")
+        return False
+    try:
+        ai.change(enable)
+        _say("安装版 AI:", ai.status())
+        if both:
+            if enable:
+                return bool(apply(3))
+            return restore() is not False
+        return True
+    except (OSError, ValueError, KeyError, EOFError, subprocess.CalledProcessError) as exc:
+        _say("操作失败，请检查状态后重试：", exc)
+        return False
+
+
 def menu():
-    """The menu of 汉化补丁.bat: printed here, since cmd misreads a batch file's UTF-8 Chinese lines."""
     _say(MENU)
     try:
-        choice = input("  请选择 (1/2/3/I/R/S/E): ").strip().upper()
+        choice = input("  请选择 (F/A/D/1/2/3/I/R/X/S/E): ").strip().upper()
     except EOFError:
         choice = ""
     actions = {"1": lambda: apply(1), "2": lambda: apply(2), "3": lambda: apply(3), "I": fetch_images,
+               "F": lambda: change_ai(True, True), "X": lambda: change_ai(False, True),
+               "A": lambda: change_ai(True), "D": lambda: change_ai(False),
                "R": restore, "S": status, "E": extract}
     if choice in actions:
         actions[choice]()
@@ -758,6 +791,8 @@ def menu():
 def main(argv):
     if not argv or argv[:1] == ["menu"]:
         menu()
+    elif argv in (["ai", "on"], ["ai", "off"], ["plus"], ["reset"]):
+        return 0 if change_ai(argv[-1] in ("on", "plus"), len(argv) == 1) else 1
     elif len(argv) == 2 and argv[0] == "apply" and argv[1] in ("1", "2", "3"):
         apply(int(argv[1]))
     elif argv[:1] == ["fetch-images"]:

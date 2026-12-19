@@ -35,17 +35,28 @@ def _digest(data):
 
 
 def installed():
-    return STAMP.is_file() and HOST.is_file() and STAMP.read_text().strip() == _digest(HOST.read_bytes())
+    if not HOST.is_file():
+        return False
+    binary = HOST.read_bytes()
+    try:
+        start = binary.rindex(b"PYZ\0")
+        index = start + int.from_bytes(binary[start+8:start+12], "big")
+        _, offset, size = dict(marshal.loads(binary[index:]))["ygo_host.server"]
+        return b"_zh_uncached_assets" in zlib.decompress(binary[start+offset:start+offset+size])
+    except (ValueError, KeyError, EOFError, zlib.error):
+        return False
 
 
 def restore():
     if installed():
-        _atomic(HOST, ORIGINAL.read_bytes())
+        current = HOST.read_bytes()
+        # Legacy backups can contain older AI code or another translation layer.
+        _atomic(HOST, _patched_executable(current, remove=True))
         return True
     return False
 
 
-def _compile_server(original, version, dll):
+def _compile_server(original, version, dll, remove=False):
     internal = HOST.parent / "_internal"
     source = (
         "import marshal as _zh_marshal\n"
@@ -71,7 +82,7 @@ def _compile_server(original, version, dll):
     # Marshal code with the host's Python, whose bytecode may differ from the patch's Python.
     compiler = r"""
 import ctypes, os, pathlib, sys
-internal, lib, version, source, output = sys.argv[1:]
+internal, lib, version, source, output, remove = sys.argv[1:]
 dll_dir = os.add_dll_directory(internal)
 runtime = ctypes.CDLL(str(pathlib.Path(internal) / lib))
 runtime.Py_GetVersion.restype = ctypes.c_char_p
@@ -90,21 +101,21 @@ command = (
     "while '_zh_uncached_assets' in original.co_names:\n"
     "    original = marshal.loads(next(value for value in original.co_consts if isinstance(value, bytes)))\n"
     "code = code.replace(co_consts=tuple(marshal.dumps(original) if value is embedded else value for value in code.co_consts))\n"
-    f"with open({output!r}, 'wb') as f: f.write(marshal.dumps(code))\n"
+    f"with open({output!r}, 'wb') as f: f.write(marshal.dumps({'original' if remove == '1' else 'code'}))\n"
 )
 sys.exit(runtime.PyRun_SimpleString(command.encode("utf-8")) != 0)
 """
     with tempfile.TemporaryDirectory(dir=PATCH_DIR) as tmp:
         src, out = Path(tmp) / "wrapper.py", Path(tmp) / "wrapper.marshal"
         src.write_text(source, encoding="utf-8")
-        result = subprocess.run([sys.executable, "-c", compiler, str(internal), dll, str(version), str(src), str(out)],
+        result = subprocess.run([sys.executable, "-c", compiler, str(internal), dll, str(version), str(src), str(out), str(int(remove))],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace")
         if result.returncode:
             raise ValueError(f"无法编译安装版汉化钩子：{result.stderr.strip()}")
         return out.read_bytes()
 
 
-def _patched_executable(binary):
+def _patched_executable(binary, remove=False):
     end = len(binary) - COOKIE.size
     magic, size, offset, toc_size, version, dll = COOKIE.unpack_from(binary, end)
     if magic != MAGIC or not binary.startswith(b"MZ") or not offset + toc_size + COOKIE.size == size <= len(binary):
@@ -127,7 +138,9 @@ def _patched_executable(binary):
             modules = dict(marshal.loads(entry[index:]))
             module_kind, start, length_server = modules["ygo_host.server"]
             original = zlib.decompress(entry[start:start + length_server])
-            compiled = _compile_server(original, version, dll.rstrip(b"\0").decode("ascii"))
+            compiled = _compile_server(original, version, dll.rstrip(b"\0").decode("ascii"), remove)
+            if start + length_server == index:
+                index = start
             replacement = zlib.compress(compiled)
             modules["ygo_host.server"] = (module_kind, index, len(replacement))
             entry = (entry[:8] + struct.pack("!I", index + len(replacement)) + entry[12:index]

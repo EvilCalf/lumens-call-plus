@@ -14,7 +14,7 @@ REPO = "mycard/ygopro-database"
 FOLDER = "locales/zh-CN"
 FILES = {"cards.cdb": DATA / "zh-cards.cdb"}
 TIMEOUT_S = 20
-USER_AGENT = "lumens-call-zh-patch"
+USER_AGENT = "lumens-call-plus"
 
 
 def _get(url, accept=None):
