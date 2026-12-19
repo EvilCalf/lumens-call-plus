@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # zh-patch/
-GAME = ROOT.parent                                     # the game's install folder
+GAME = Path(os.environ.get("LUMENS_ZH_GAME", ROOT.parent))
 if (GAME / "app" / "resources" / "build-info.json").is_file():
     GAME = GAME / "app"
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "ygo-tt-rogue"
