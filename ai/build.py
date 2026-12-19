@@ -21,13 +21,13 @@ def patch(key, source):
     ))
     payload = zlib.compress(marshal.dumps(wrapper), 9)
     if len(payload) > size:
-        raise ValueError(key + " exceeds its archive slot")
+        raise ValueError(f"{key} exceeds its archive slot by {len(payload)-size}")
     image[pos:pos+size] = payload.ljust(size, b"\0")
 
 
 patch('ygo_ai.search.simulator', '''for preset in TIER_BUDGETS.values():
-    preset.update(max_candidates=10, rollouts_per_candidate=2, playouts=48,
-                  time_cap_s=3.5, line_cap_s=7.0)
+    preset.update(max_candidates=10, rollouts_per_candidate=2, playouts=128,
+                  time_cap_s=5.0, line_cap_s=12.0)
 del preset
 ''')
 
@@ -44,6 +44,7 @@ def explain(state, weights=DEFAULT_WEIGHTS):
     def reserve(side):
         return 160 * min(2, side.hand) + 80 * min(2, side.set_traps)
     terms["reserve"] = reserve(state.ours) - reserve(state.theirs)
+    terms["zone_cost"] = -getattr(state, "_zone_cost", 0)
     return terms
 ''')
 
@@ -67,7 +68,8 @@ PublicOpponent._idle = _idle_hand
 ''')
 
 with open("hybrid.py", encoding="utf8") as stream:
-    source = stream.read()
+    # The wrapper stores this source verbatim inside a fixed-size archive slot.
+    source = "".join(line for line in stream if not line.lstrip().startswith("#"))
 compile(source, "hybrid.py", "exec")
 patch("ygo_host.duel.simulator", "exec(" + repr(source) + ")")
 
