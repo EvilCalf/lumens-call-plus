@@ -49,7 +49,6 @@ import ygo_host.duel.simulator as m
 from ygo_ai.search.simulator import lua_index
 sys._MEIPASS=internal+'/missing-test-index'
 assert lua_index()=={}
-assert m._traits(84815190)==m._fallback(84815190)
 lua_index.cache_clear()
 sys._MEIPASS=bytes.fromhex('INDEX_HEX').decode()
 assert lua_index()

@@ -13,6 +13,10 @@ print(paths.library_path(),paths.cdb_paths()[:1]);sys.stdout.flush()
 w=m._Worker()
 
 db = lua_index()
+assert m._catalog() is not None
+saved = db.pop('84815190')
+assert m._traits(84815190) == m._fallback(84815190)
+db['84815190'] = saved
 for code in (39890958, 23265594):
     assert str(code) in db
     assert m._traits(code, m.Location.MZONE)[1] == 0
