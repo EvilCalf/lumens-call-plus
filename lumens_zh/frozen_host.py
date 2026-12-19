@@ -84,6 +84,12 @@ runtime.PyRun_SimpleString.argtypes = [ctypes.c_char_p]
 command = (
     "import marshal\n"
     f"with open({source!r}, 'rb') as f: code = compile(f.read(), 'ygo_host/server.py', 'exec')\n"
+    "# Remove previously installed translation wrappers before saving the new one.\n"
+    "embedded = next(value for value in code.co_consts if isinstance(value, bytes))\n"
+    "original = marshal.loads(embedded)\n"
+    "while '_zh_uncached_assets' in original.co_names:\n"
+    "    original = marshal.loads(next(value for value in original.co_consts if isinstance(value, bytes)))\n"
+    "code = code.replace(co_consts=tuple(marshal.dumps(original) if value is embedded else value for value in code.co_consts))\n"
     f"with open({output!r}, 'wb') as f: f.write(marshal.dumps(code))\n"
 )
 sys.exit(runtime.PyRun_SimpleString(command.encode("utf-8")) != 0)
