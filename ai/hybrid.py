@@ -1,5 +1,6 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
 from dataclasses import replace
+from ygo_ai.search.simulator import lua_traits
 from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, classify, paired
 
 _base_pick = _Rollout._pick
@@ -138,7 +139,7 @@ def _robust(outputs):
         else:
             chosen.append((done or good or group)[0])
     pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
-    logger.info("AI V5.8: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
+    logger.info("AI V6.0: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
                 len(outputs), len(groups), compared, changed,
                 sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure),
                 next((o.result.state._mode for o in chosen if hasattr(o.result.state, '_mode')), '-'))
@@ -175,7 +176,7 @@ async def _hybrid(self, tasks, budget):
         review.extend((picks + deferred)[:8])
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V5.8: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
+        logger.info("AI V6.0: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
     else:
         review.extend(explore[:24])
     remaining = budget.time_cap_s - (time.monotonic() - started)
@@ -291,7 +292,7 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V5.8: redundant backrow %s', o.label)
+            logger.info('AI V6.0: redundant backrow %s', o.label)
         elif passed is not None and o.kind == 'activate':
             if _waste(request, o):
                 scores[i] -= 900
@@ -436,8 +437,12 @@ def _forecast(self):
 _Rollout._absorb = _deeper
 _Rollout.run = _forecast
 
+def _traits(code, zone=0, materials=99, hand=99, lp=999999):
+    return lua_traits(code, zone, materials, hand, lp) or _fallback(code)
+
+
 @lru_cache(maxsize=4096)
-def _traits(code):
+def _fallback(code):
     db = _catalog()
     data = db.get(code) if db else None
     return classify(code, (data.desc or '').lower() if data else '',
@@ -454,7 +459,8 @@ def _potential(self, team, side):
             if not c or not c.code:
                 continue
             code = c.alias or c.code
-            interaction, armor, recycle, materials, discard, shared, starter, revive, lock, equip = _traits(code)
+            interaction, armor, recycle, materials, discard, shared, starter, revive, lock, equip = _traits(
+                code, zone, len(c.overlay_codes), side.hand, side.lp)
             if equip and (zone != Location.SZONE or not c.equip_target):
                 armor = 0
             if zone == Location.GRAVE:

@@ -23,7 +23,7 @@ def patch(key, source):
     original = marshal.loads(zlib.decompress(image[pos:pos+size]))
     # Reclaim the module docstring so the archive offsets stay valid.
     original = original.replace(co_consts=("",) + original.co_consts[1:])
-    if key in ("ygo_host.duel.simulator", "ygo_ai.search.evaluate"):
+    if key in ("ygo_host.duel.simulator", "ygo_ai.search.evaluate", "ygo_ai.search.simulator"):
         original = compact(original)
     wrapper = compile('exec("ORIGINAL")\n' + source, original.co_filename, "exec")
     wrapper = wrapper.replace(co_consts=tuple(
@@ -39,6 +39,34 @@ patch('ygo_ai.search.simulator', '''for preset in TIER_BUDGETS.values():
     preset.update(max_candidates=10, rollouts_per_candidate=2, playouts=128,
                   time_cap_s=5.0, line_cap_s=12.0)
 del preset
+exec("""from functools import lru_cache
+import os,sys,json,zlib,logging
+
+@lru_cache(maxsize=1)
+def lua_index():
+    log = logging.getLogger(__name__)
+    try:
+        with open(os.path.join(sys._MEIPASS, 'lumens-plus-effects-v6.json.z'), 'rb') as f:
+            db = json.loads(zlib.decompress(f.read()))
+        if not isinstance(db, dict) or not db or any(len(r)!=17 for rows in db.values() for r in rows):
+            raise ValueError
+        log.info('AI V6.0: Lua index %d cards',len(db))
+        return db
+    except (OSError, ValueError, TypeError, zlib.error, AttributeError):
+        log.warning('AI V6.0: no Lua index, using text')
+        return {}
+
+def lua_traits(code, zone, materials, hand, lp):
+    rows = lua_index().get(str(code))
+    if not rows:
+        return
+    active = [r for r in rows if (not zone or r[0]&zone) and r[4]<=materials
+              and r[5]<=hand and r[11]<=lp]
+    top = max(active,key=lambda r:r[1],default=[0]*12)
+    armor = max(active,key=lambda r:r[2],default=top)
+    return (top[1],armor[2],max((r[3] for r in active),default=0),top[4],top[5],top[6],
+            any(r[7] for r in rows),any(r[8] for r in rows),any(r[9] for r in active),armor[10])
+""")
 ''')
 
 with open("strategy.py", encoding="utf8") as stream:

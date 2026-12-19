@@ -2,6 +2,7 @@
 import json
 import sys
 import ygo_host.duel.simulator as m
+from ygo_ai.search.simulator import lua_index
 from ygo_engine.config import DeckList,TeamConfig
 import ygo_engine.paths as paths
 manifest = json.loads((paths.Path(internal)/'ygo_res/manifest.json').read_text(encoding='utf8'))
@@ -10,6 +11,21 @@ paths.cdb_dir=lambda:paths.Path('../data/ygo-tt-rogue/BabelCDB').resolve()
 paths.library_path=lambda:paths.Path(internal)/'ygo_res/vendor/build/ocgcore.dll'
 print(paths.library_path(),paths.cdb_paths()[:1]);sys.stdout.flush()
 w=m._Worker()
+
+db = lua_index()
+for code in (39890958, 23265594):
+    assert str(code) in db
+    assert m._traits(code, m.Location.MZONE)[1] == 0
+    assert m._traits(code, m.Location.SZONE)[1] > 0
+baronne = db['84815190']
+assert any('TYPE_IGNITION' in r[13] and r[1] == 0 for r in baronne)
+assert any('TYPE_QUICK_O' in r[13] and r[1] == 1200 for r in baronne)
+assert m._traits(48626373, m.Location.MZONE, 2)[0] == 0
+assert m._traits(48626373, m.Location.MZONE, 3)[0] == 825
+assert m._traits(48626373, m.Location.MZONE, 0)[8]
+assert m._traits(14558127, m.Location.HAND)[0] > 0
+assert m._traits(14558127, m.Location.MZONE)[0] == 0
+assert m._traits(46986414) == m._fallback(46986414)
 
 def game(player,enemy,key,lp=8000,first=1):
     a=TeamConfig(duelists=(DeckList(main=(46986414,)*18+tuple(player)),),starting_lp=lp)

@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from . import frozen_host as host
+from . import lua_traits
 from .paths import ROOT
 
 MODULES = ("ygo_ai.search.simulator", "ygo_ai.search.evaluate", "ygo_engine.hidden",
@@ -21,9 +22,11 @@ V51 = "49baa49e395585bc1b1b8185cf047419e34e1094f69467c0fc1a7b38d3158971"
 V55 = "d6b2dfeea3dc4eb8909d2c723311f1ca3e5c8d306731edaebc4299822da56c71"
 V56 = "56c59aa9a01069b6f99f4c22ab362dafede9aeb171185afbcd55f07c4ec97e2b"
 V57 = "0d3c5fa733d358ea722eee8131917115b25b439fb4eda79480b02bba4d10c5c2"
-PLUS = "2724346237cb56ef093657be23aa975289aed36f3ef417841522b56c1c7343b4"
+V58 = "2724346237cb56ef093657be23aa975289aed36f3ef417841522b56c1c7343b4"
+PLUS = "9e3ec4539c2098ad2f9a7aff2a24b9a57653a6704ac5c00024a868e1adaf3d42"
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
-            V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7", PLUS: "V5.8"}
+            V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7",
+            V58: "V5.8", PLUS: "V6.0"}
 
 
 def slots(binary):
@@ -41,11 +44,17 @@ def fingerprint(binary):
     return hashlib.sha256(b"".join(binary[s] for s in slots(binary))).hexdigest()
 
 
+def index_path():
+    return host.HOST.parent / "_internal" / lua_traits.NAME
+
+
 def status():
     try:
         value = fingerprint(host.HOST.read_bytes())
     except (OSError, KeyError, ValueError, EOFError):
         return "无法识别"
+    if value == PLUS and not index_path().is_file():
+        return "V6.0（缺少效果索引，请选 A 修复）"
     return VERSIONS.get(value, "未支持的版本")
 
 
@@ -80,7 +89,12 @@ def change(enable):
     version = fingerprint(current)
     if version not in VERSIONS:
         raise ValueError("不支持此 AI 版本")
-    if (enable and version == PLUS) or (not enable and version == STOCK):
+    index = index_path()
+    if enable and version == PLUS:
+        host._atomic(index, lua_traits.compile_index())
+        return
+    if not enable and version == STOCK:
+        index.unlink(missing_ok=True)
         return
     backup = host.HOST.with_name("ygo-host.pre-ai-2075.bak")
     if not backup.exists() and version == STOCK:
@@ -94,6 +108,21 @@ def change(enable):
             raise ValueError("AI 模块长度不匹配")
         output[dest] = original[src]
     result = build(output) if enable else bytes(output)
+    if enable:
+        data = lua_traits.compile_index()
+        previous = index.read_bytes() if index.exists() else None
     if host.HOST.read_bytes() != current:
         raise ValueError("主机文件已变化，请重新操作")
-    host._atomic(host.HOST, result)
+    if enable:
+        host._atomic(index, data)
+    try:
+        host._atomic(host.HOST, result)
+    except OSError:
+        if enable:
+            if previous is None:
+                index.unlink(missing_ok=True)
+            else:
+                host._atomic(index, previous)
+        raise
+    if not enable:
+        index.unlink(missing_ok=True)

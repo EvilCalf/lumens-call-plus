@@ -1,6 +1,11 @@
 # Run in a fresh pwsh process. Requires the installed 0.2.2075 portable data and AI backup.
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
+$testDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+$env:LUMENS_TEST_INDEX = $testDir.FullName
+try {
+& .\python\python.exe -X utf8 -c "import sys,os,pathlib;sys.path.insert(0,'.');from lumens_zh.lua_traits import NAME,compile_index;(pathlib.Path(os.environ['LUMENS_TEST_INDEX'])/NAME).write_bytes(compile_index())"
+if ($LASTEXITCODE) { throw 'Index build failed' }
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -41,8 +46,20 @@ import _struct
 sys.modules['struct']=_struct
 sys.meta_path.insert(0,Loader())
 import ygo_host.duel.simulator as m
+from ygo_ai.search.simulator import lua_index
+sys._MEIPASS=internal+'/missing-test-index'
+assert lua_index()=={}
+assert m._traits(84815190)==m._fallback(84815190)
+lua_index.cache_clear()
+sys._MEIPASS=bytes.fromhex('INDEX_HEX').decode()
+assert lua_index()
+sys._MEIPASS=internal
 print(m.RolloutTask,m._Rollout)
 exec(open('ai/regression.py',encoding='utf8').read())
 sys.stdout.flush()
-'@)
+'@.Replace('INDEX_HEX',[Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes($testDir.FullName))))
 if ($status -ne 0) { throw 'AI regression failed' }
+} finally {
+    Remove-Item -LiteralPath (Join-Path $testDir.FullName 'lumens-plus-effects-v6.json.z') -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $testDir.FullName
+}
