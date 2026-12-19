@@ -1,6 +1,6 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
 from dataclasses import replace
-from ygo_ai.search.simulator import lua_traits
+from ygo_ai.search.simulator import lua_traits, response_value, response_delta
 from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, classify, paired
 
 _base_pick = _Rollout._pick
@@ -35,6 +35,10 @@ def _guided_pick(self, request):
         if ids and tuple(o.label for o in request.options) == offered:
             if set(ids).issubset(o.id for o in request.options):
                 return list(ids), None
+    if request.kind=='chain' and self.task.playout and not self.task.forced and not self._trial%2:
+        skip=next((o for o in request.options if o.kind=='pass'),None)
+        if skip and all(o==skip or response_value(request,o,_team)<0 for o in request.options):
+            return [skip.id],None
     probe = _attack_probe(self, request)
     if probe:
         return [probe.id], None
@@ -139,7 +143,7 @@ def _robust(outputs):
         else:
             chosen.append((done or good or group)[0])
     pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
-    logger.info("AI V6.1: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
+    logger.info("AI V6.2: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
                 len(outputs), len(groups), compared, changed,
                 sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure),
                 next((o.result.state._mode for o in chosen if hasattr(o.result.state, '_mode')), '-'))
@@ -176,7 +180,7 @@ async def _hybrid(self, tasks, budget):
         review.extend((picks + deferred)[:8])
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V6.1: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
+        logger.info("AI V6.2: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
     else:
         review.extend(explore[:24])
     remaining = budget.time_cap_s - (time.monotonic() - started)
@@ -280,7 +284,8 @@ def _conserve(self, request, options, scores, wins, results):
     opts = {o.id: o for o in request.options}
     singles = {i: opts[ids[0]] for i, ids in enumerate(options)
                if len(ids) == 1 and ids[0] in opts and i in scores and i not in wins}
-    passed = next((scores[i] for i, o in singles.items() if o.kind == 'pass'), None)
+    skip = next((i for i, o in singles.items() if o.kind == 'pass'), None)
+    passed = scores[skip] if skip is not None else None
     for i, o in singles.items():
         if o.id in duplicates:
             # Discourage deploying the redundant copy now, even if another
@@ -292,10 +297,14 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V6.1: redundant backrow %s', o.label)
+            logger.info('AI V6.2: redundant backrow %s', o.label)
         elif passed is not None and o.kind == 'activate':
             if _waste(request, o):
                 scores[i] -= 900
+            elif (bias:=response_value(request,o,_team)):
+                bias=response_delta(results,i,skip,bias)
+                scores[i]+=bias
+                logger.info('AI V6.2: response %s %+d gap=%.0f',o.label,bias,scores[i]-passed)
             elif spends_card(o, request.view) and scores[i] >= passed:
                 scores[i] -= 80 if 'negate' in (o.details.get('text') or '').lower() else 2
 

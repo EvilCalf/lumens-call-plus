@@ -48,13 +48,42 @@ def lua_index():
     try:
         with open(os.path.join(sys._MEIPASS, 'lumens-plus-effects-v6.json.z'), 'rb') as f:
             db = json.loads(zlib.decompress(f.read()))
-        if not isinstance(db, dict) or not db or any(len(r)!=17 for rows in db.values() for r in rows):
+        threats = db.pop('_threats', {})
+        if not isinstance(threats,dict) or not db or any(len(r)!=17 for rows in db.values() for r in rows):
             raise ValueError
-        log.info('AI V6.1: Lua index %d cards',len(db))
+        lua_index.threats = threats
+        log.info('AI V6.2: Lua index %d cards',len(db))
         return db
-    except (OSError, ValueError, TypeError, zlib.error, AttributeError):
-        log.warning('AI V6.1: no Lua index, using text')
+    except (OSError, ValueError, TypeError, zlib.error, AttributeError, IndexError):
+        log.warning('AI V6.2: no Lua index, using text')
+        lua_index.threats = {}
         return {}
+
+def response_value(request,o,team):
+    v=request.view or {}
+    link=(v.get('chain') or [{}])[-1]
+    card=link.get('card') or {}
+    if not link.get('controller') or not v.get('viewer') or team(link['controller'])==team(v['viewer']) or card.get('upgrades'):
+        return 0
+    if o.kind!='activate':
+        return 0
+    rows=lua_index().get(str(o.details.get('code')),())
+    if not any(r[12]=='EVENT_CHAINING' and ('CATEGORY_NEGATE' in r[16] or 'CATEGORY_DISABLE' in r[16]) for r in rows):
+        return 0
+    value=lua_index.threats.get(str(card.get('base_code') or card.get('code')),0)
+    return value if type(value)==int and -240<=value<=180 else 0
+
+def response_delta(results,play,skip,bias):
+    # Compare only completed continuations using the same rollout seeds.
+    p={(r.candidate,r.rollout):r.state._pressure for r in results
+       if r.state and r.state.winner is None and r.state.horizon_reached and hasattr(r.state,'_pressure')}
+    diffs=[v-p[play,k] for (i,k),v in p.items() if i==skip and (play,k) in p]
+    if diffs:
+        if max(diffs)<=0 and bias>0:
+            return 0
+        if min(diffs)>=180 and bias<0:
+            return 0
+    return bias
 
 def lua_traits(code, zone, materials, hand, lp):
     rows = lua_index().get(str(code))

@@ -66,6 +66,49 @@ opt=NS(card=NS(controller=0,location=m.Location.MZONE,sequence=0,position=m.Posi
 assert op._raise(opt) and not op._raise(opt)
 print('raise ok')
 
+# Present a cantrip and then a two-card draw to the same hand trap.
+captured = []
+original_pick = m._Rollout._pick
+def record_chain(self, request):
+    if request.kind == 'chain' and request.view.get('chain'):
+        captured.append(request)
+    return original_pick(self, request)
+
+try:
+    m._Rollout._pick = record_chain
+    out = w.rollout(game([55144522, 70368879], [14558127], 'draw-bait'))
+finally:
+    m._Rollout._pick = original_pick
+assert not out.result.error and len(captured) == 2
+assert "Don't activate" in out.result.line[-2] and 'Ash Blossom' in out.result.line[-1]
+print('Draw bait:', out.result.line)
+agent = NS(bot=NS(held_back=lambda *args: set()))
+for request, code, bias in zip(captured, (70368879, 55144522), (-240, 160)):
+    link = request.view['chain'][-1]
+    assert link['card']['code'] == code
+    activate, skip = request.options
+    assert m.response_value(request, activate, m._team) == bias
+    options = [(activate.id,), (skip.id,)]
+    for margin, wins in [(10, set()), (500, set()), (-500, set()), (10, {0})]:
+        scores = {0:margin, 1:0}
+        m._conserve(agent, request, options, scores, wins, [])
+        assert scores[0] == margin + (0 if wins else bias)
+    def sample(candidate, pressure, rollout=0):
+        state = NS(winner=None, horizon_reached=True, _pressure=pressure)
+        return NS(candidate=candidate, rollout=rollout, state=state)
+    pair = [sample(0, 0), sample(1, 250 if bias < 0 else 0)]
+    assert m.response_delta(pair, 0, 1, bias) == 0
+    pair[1].rollout = 1
+    assert m.response_delta(pair, 0, 1, bias) == bias
+    ally = dict(request.view, viewer='p1', chain=[link,dict(link,controller='p2')])
+    assert not m.response_value(NS(view=ally), activate, m._team)
+    upgraded = dict(link, card=dict(link['card'], upgrades=['custom']))
+    assert not m.response_value(NS(view=dict(request.view, chain=[upgraded])), activate, m._team)
+    assert not m.response_value(request, NS(kind='activate',details={'code':5318639}), m._team)
+assert lua_index.threats['32807846'] == 120
+assert lua_index.threats['18144506'] == 160
+assert '84815190' not in lua_index.threats
+
 for code in [70368879,81674782]:
     t=game([code],[5318639],str(code))
     out=w.rollout(t)

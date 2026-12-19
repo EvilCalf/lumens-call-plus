@@ -140,8 +140,35 @@ def row(e, funcs, kind):
             e.get('CountLimit',''), e.get('Condition','')[:60], cat]
 
 
-def parse(src, kind, union=True):
+def chain_value(effect, funcs):
+    """Small tie-breaker for negating the current link versus passing."""
+    cat = effect.get('Category', '')
+    target = referenced(effect.get('Target', ''), funcs)
+    if 'CATEGORY_SPECIAL_SUMMON' in cat:
+        return 180 if 'LOCATION_DECK' in target else 90
+    if 'CATEGORY_SEARCH' in cat:
+        return 120
+    if 'CATEGORY_DESTROY' in cat and 'GetMatchingGroup(' in target and '#' in target:
+        return 160
+    if 'CATEGORY_NEGATE' in cat:
+        return 140
+    if 'CATEGORY_DRAW' in cat:
+        count = re.search(r'CATEGORY_DRAW,\s*nil,\s*0,\s*tp,\s*(\d+)\s*\)', target)
+        if count and int(count[1]) >= 2:
+            return 160
+        if count and count[1] == '1' and cat in ('CATEGORY_DRAW', 'CATEGORY_DRAW+CATEGORY_RECOVER'):
+            return -240
+    return 0
+
+
+def parse(src, kind, union=True, threats=None, code=None):
     initial, effects, funcs = declarations(src)
+    if threats is not None:
+        # If multiple actions differ, don't guess which effect the link used.
+        values = {chain_value(e, funcs) for e in effects
+                  if re.search(r'TYPE_(?:ACTIVATE|QUICK_|IGNITION|TRIGGER_|FLIP)', e.get('Type',''))}
+        if len(values) == 1 and (value := values.pop()):
+            threats[code] = value
     rows = [r for effect in effects if (r := row(effect, funcs, kind))]
     if union and '.AddUnionProcedure(' in initial:
         rows.append(row(dict(Type='EFFECT_TYPE_EQUIP', Code='EFFECT_DESTROY_SUBSTITUTE'), {}, kind))
@@ -181,15 +208,17 @@ def compile_index(game=None):
                 kinds.setdefault(code, kind)
     if not kinds:
         raise ValueError('没有找到可用的卡片数据库')
-    index, seen = {}, set()
+    index, seen, threats = {}, set(), {}
     for code, raw in scripts(root):
         if code in seen:
             continue
         seen.add(code)
-        rows = parse(raw.decode('utf-8-sig', errors='replace'), kinds.get(code, 0), union)
+        rows = parse(raw.decode('utf-8-sig', errors='replace'), kinds.get(code, 0), union, threats, code)
         if rows:
             index[code] = rows
     if not index:
         raise ValueError('未解析出有效卡片效果')
     print(f'Lua 效果索引：{len(index)} / {len(seen)} 张卡，{sum(map(len,index.values()))} 条评分记录')
+    print(f'连锁威胁：{len(threats)} 张卡')
+    index['_threats'] = threats
     return zlib.compress(json.dumps(index, separators=(',', ':')).encode(), 6)

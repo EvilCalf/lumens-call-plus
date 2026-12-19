@@ -24,10 +24,11 @@ V56 = "56c59aa9a01069b6f99f4c22ab362dafede9aeb171185afbcd55f07c4ec97e2b"
 V57 = "0d3c5fa733d358ea722eee8131917115b25b439fb4eda79480b02bba4d10c5c2"
 V58 = "2724346237cb56ef093657be23aa975289aed36f3ef417841522b56c1c7343b4"
 V60 = "9e3ec4539c2098ad2f9a7aff2a24b9a57653a6704ac5c00024a868e1adaf3d42"
-PLUS = "a4350abc2a0b89215ba83d8db69f5c0bd5d69b40346a3ca736c35580ba6badcd"
+V61 = "a4350abc2a0b89215ba83d8db69f5c0bd5d69b40346a3ca736c35580ba6badcd"
+PLUS = "6920edb22a89318cdd4518fd8bb765879d31ff4efd5e7297965039a5cdd61378"
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
             V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7",
-            V58: "V5.8", V60: "V6.0", PLUS: "V6.1"}
+            V58: "V5.8", V60: "V6.0", V61: "V6.1", PLUS: "V6.2"}
 
 
 def slots(binary):
@@ -54,7 +55,7 @@ def status():
         value = fingerprint(host.HOST.read_bytes())
     except (OSError, KeyError, ValueError, EOFError):
         return "无法识别"
-    if value in (V60, PLUS) and not index_path().is_file():
+    if value in (V60, V61, PLUS) and not index_path().is_file():
         return VERSIONS[value] + "（缺少效果索引，请选 A 修复）"
     return VERSIONS.get(value, "未支持的版本")
 
