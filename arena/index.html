@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>决斗观战室 · Lumen’s Call Plus</title><link href="style.css" rel="stylesheet">
+<script src="view.js" defer></script></head><body>
+<header><div class="mark">✦</div><div><small>LUMEN’S CALL &nbsp; / &nbsp; PLUS</small><h1>决斗观战室</h1></div>
+<div id="status"></div><button id="settings">对战设置</button></header>
+<main>
+<section id="arena">
+<div id="field"></div>
+<div class="bar"><div id="action">选择卡组，开始第一场 AI 对战</div>
+<input type="range" id="seek" min="0" max="0" value="0" aria-label="回放进度">
+<div class="controls"><button id="restart" title="回到开局">↺</button><button id="prev" title="上一步">◀</button>
+<button id="play" class="gold">播放</button><button id="next" title="下一步">▶</button>
+<select id="speed" aria-label="播放速度"><option>0.5×</option><option selected>1×</option><option>2×</option><option>4×</option><option>8×</option></select>
+<span id="counter"></span><button id="live">最新一步</button></div></div>
+</section>
+<aside>
+<div id="config">
+<h2>对战设置</h2>
+<div id="teams"></div>
+<div class="form">
+<label>搜索预算<select id="budget"><option value="fast">快速搜索</option><option value="normal">标准搜索</option><option value="full">各版本默认</option></select></label>
+<label>初始 LP<select id="lp"><option>4000</option><option>8000</option></select></label>
+<label>随机种子<input type="number" id="seed" min="0" max="2147483500" value="42"></label>
+<label>局数 · 交替先手<input id="count" type="number" min="1" max="100" value="1"></label>
+</div>
+<button class="gold" id="start">开始对战</button><div id="error" role="alert"></div>
+<p>首局 A 先手。两边均使用独立 Python 搜索，快速模式只比较候选，不额外探索组合路线。播放暂停时，模拟仍在继续。</p>
+</div>
+<div id="review" hidden>
+<div class="match"><select id="games" aria-label="选择对局"></select><button id="stop">停止模拟</button></div>
+<div id="stats"></div><div id="chain"></div>
+<h2>候选评分 <span id="cost"></span></h2>
+<div id="scores"></div><h2>决斗记录</h2><div id="history"></div>
+</div>
+</aside>
+</main>
+<dialog id="detail"><form method="dialog"><button>关闭</button></form><div id="info"></div></dialog>
+</body></html>
