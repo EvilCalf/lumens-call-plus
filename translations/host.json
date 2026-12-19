@@ -1481,6 +1481,7 @@
  "Rock, paper, scissors": "石头剪刀布",
  "Select cards": "选择卡",
  "{p0} cards can activate effects": "{p0} 张卡可以发动效果",
+ "{p0} can activate an effect": "{p0}可以发动1个效果",
  "{p0} can activate": "{p0}可以发动",
  " an effect": "1个效果",
  "Tribute monsters worth {p0} (at most {p1} cards).": "解放合计值为 {p0} 的怪兽（最多 {p1} 张）。",
