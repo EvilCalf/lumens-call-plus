@@ -17,7 +17,10 @@ V3 = "084aec337acc46922ab5bda440aacb65b7ec50dfa94080623badd02c80d1c660"
 V4 = "78e2ee2d7fc5053cd37260b161dddbabfc187f8ec9f4d2851b6f95ad80477b34"
 V4_PLUS = "7bfc6ef206c378c510bb4a08fa2d7baf9c001c11512c852f3c841094456135bc"
 V5 = "f7387238aa464cdc30a254c8c03d041cd504b0884e2e4cad23868f3f4c739a23"
-PLUS = "49baa49e395585bc1b1b8185cf047419e34e1094f69467c0fc1a7b38d3158971"
+V51 = "49baa49e395585bc1b1b8185cf047419e34e1094f69467c0fc1a7b38d3158971"
+PLUS = "d6b2dfeea3dc4eb8909d2c723311f1ca3e5c8d306731edaebc4299822da56c71"
+VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
+            V5: "V5", V51: "V5.1", PLUS: "V5.5"}
 
 
 def slots(binary):
@@ -40,7 +43,7 @@ def status():
         value = fingerprint(host.HOST.read_bytes())
     except (OSError, KeyError, ValueError, EOFError):
         return "无法识别"
-    return {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4", V5: "V5", PLUS: "V5.1"}.get(value, "未支持的版本")
+    return VERSIONS.get(value, "未支持的版本")
 
 
 # The packaged game and the launcher use different Python bytecode versions.
@@ -72,7 +75,7 @@ def build(original):
 def change(enable):
     current = host.HOST.read_bytes()
     version = fingerprint(current)
-    if version not in (STOCK, V3, V4, V4_PLUS, V5, PLUS):
+    if version not in VERSIONS:
         raise ValueError("不支持此 AI 版本")
     if (enable and version == PLUS) or (not enable and version == STOCK):
         return

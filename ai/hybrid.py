@@ -9,6 +9,12 @@ _base_run = ReplaySimulator._run
 
 
 def _guided_pick(self, request):
+    if request.kind == 'chain' and not self.task.forced:
+        safe = [o for o in request.options if not _waste(request, o)]
+        if len(safe) < len(request.options) and any(o.kind == 'pass' for o in safe):
+            request = request.model_copy(update=dict(options=safe))
+            if len(safe) == 1:
+                return [safe[0].id], None
     plan = self.task.first_ids
     index = len(self.ours)
     if self.task.playout and index < len(plan):
@@ -16,6 +22,9 @@ def _guided_pick(self, request):
         if ids and tuple(o.label for o in request.options) == offered:
             if set(ids).issubset(o.id for o in request.options):
                 return list(ids), None
+    probe = _attack_probe(self, request)
+    if probe:
+        return [probe.id], None
     if request.kind == 'idle' and request.view:
         duplicates = _duplicate_ids(request)
         if duplicates:
@@ -30,21 +39,49 @@ def _guided_pick(self, request):
 _orders = {
     'v5_effect': ('activate', 'spsummon', 'summon'),
     'v5_body': ('summon', 'spsummon', 'activate'),
+    'break': ('activate', 'summon', 'spsummon'),
 }
 
 
 def _init_v5(self, worker, task, *args, **kwargs):
+    self._break = task.opponent == 'break'
     self._v5_order = _orders.get(task.opponent)
     if self._v5_order:
         task = replace(task, opponent='passive')
     _base_init(self, worker, task, *args, **kwargs)
+    self._responding = self.turn_team != self.team
 
 
 def _reply(self, decision):
     p = decision.prompt
     order = self._v5_order
+    if self._break and self.turn_team != self.team:
+        if p.kind == 'select_card' and p.min == p.max == 1:
+            targets = [o for o in p.options if o.card and o.card.controller == self.team
+                       and o.card.location in (Location.MZONE, Location.SZONE)]
+            if targets:
+                def value(o):
+                    c = o.card
+                    if not c.position & Position.FACEUP:
+                        return 250
+                    card = self.opponent._card(c.controller, c.location, c.sequence)
+                    if not card:
+                        return 0
+                    if (card.alias or card.code) in _unique and not card.status & Status.DISABLED:
+                        return 3200 if (card.alias or card.code) == 69540484 else 4500
+                    return max(card.attack, card.defense, 500)
+                return (max(targets, key=value).index,)
     if order and self.turn_team != self.team and p.kind == 'idle':
         options = p.options if order[0] == 'activate' else tuple(reversed(p.options))
+        if self._break:
+            cards = self.worker.cards(self.task.config)
+            def priority(o):
+                if not o.card or o.kind != 'activate':
+                    return 0
+                card = cards.get(o.card.code)
+                text = (card.desc or '').lower() if card else ''
+                return 2 if any(x in text for x in ('destroy', 'banish', 'return it')) else 1
+            options = sorted(reversed(options), key=priority, reverse=True)
         for kind in order:
             for o in options:
                 if o.kind != kind or not o.card:
@@ -76,8 +113,9 @@ def _robust(outputs):
             chosen.append(done[scores.index(min(scores))])
         else:
             chosen.append((done or good or group)[0])
-    logger.info("AI V5.1: Python outputs=%d tasks=%d compared=%d different=%d",
-                len(outputs), len(groups), compared, changed)
+    logger.info("AI V5.5: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d",
+                len(outputs), len(groups), compared, changed,
+                sum(hasattr(o.result.state, '_forecast') for o in outputs))
     return chosen
 
 
@@ -110,7 +148,7 @@ async def _hybrid(self, tasks, budget):
         review.extend((picks + deferred)[:8])
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V5.1: Rust shortlist %d/%d", min(8, len(seen)), len(explore))
+        logger.info("AI V5.5: Rust shortlist %d/%d", min(8, len(seen)), len(explore))
     else:
         review.extend(explore[:24])
     remaining = budget.time_cap_s - (time.monotonic() - started)
@@ -170,6 +208,8 @@ def _zone_state(self):
                    if z.location == 'spell_trap' and 0 <= z.seq < 5}
         cost = _space_cost(self._zone(self.team, Location.SZONE), blocked)
         object.__setattr__(state, '_zone_cost', cost)
+        edge = _potential(self, self.team, state.ours) - _potential(self, 1-self.team, state.theirs)
+        object.__setattr__(state, '_tactics', edge)
     return state
 
 
@@ -211,10 +251,207 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V5.1: redundant backrow %s', o.label)
-        elif passed is not None and scores[i] == passed and o.kind == 'activate' and spends_card(o, request.view):
-            scores[i] -= 2
+            logger.info('AI V5.5: redundant backrow %s', o.label)
+        elif passed is not None and o.kind == 'activate':
+            if _waste(request, o):
+                scores[i] -= 900
+            elif spends_card(o, request.view) and scores[i] >= passed:
+                scores[i] -= 80 if 'negate' in (o.details.get('text') or '').lower() else 2
 
 
 _Rollout._sim_state = _zone_state
 SearchAgent._hold_back = _conserve
+
+# Probe an offensive line alongside the scripted continuation. Only the engine
+# can certify a kill: defense changes, traps and battle effects still resolve.
+def _attack_probe(self, request):
+    if self.turn_team != self.team or self.task.forced or request.turn <= 1:
+        return
+    options = request.options
+    if request.kind == 'battle' and not self.task.rollout % 2:
+        direct = [o for o in options if o.kind == 'attack' and o.details.get('can_direct')]
+        if direct:
+            return max(direct, key=lambda o: o.details.get('atk') or 0)
+    if self.task.rollout % 2:
+        return
+    if request.kind == 'position' and request.phase == 'main1':
+        return next((o for o in options if 'attack position' in o.label.lower()
+                     and (o.details.get('atk') or 0) > 0), None)
+    if request.kind == 'idle' and request.phase == 'main1':
+        battle = next((o for o in options if o.kind == 'to_battle'), None)
+        if battle and not any(self._zone(1-self.team, Location.MZONE)):
+            attackers = [c.attack for c in self._zone(self.team, Location.MZONE)
+                         if c and c.position & Position.FACEUP_ATTACK and c.attack > 0]
+            if attackers and sum(attackers) >= self._lp(1-self.team):
+                return battle
+            for o in options:
+                if o.kind == 'reposition' and (o.details.get('atk') or 0) > 0:
+                    if 'attack' in o.label.lower():
+                        return o
+
+
+_raise_base = PublicOpponent._raise
+
+
+def _raise_open(self, option):
+    c = option.card
+    if c and c.position == Position.FACEUP_DEFENSE and not self._ours_on_field():
+        card = self._card(c.controller, c.location, c.sequence)
+        if card and card.attack > 0:
+            return self._fresh(option)
+    return _raise_base(self, option)
+
+
+PublicOpponent._raise = _raise_open
+
+
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def _catalog():
+    try:
+        return CardDatabase()
+    except Exception:
+        logger.warning("AI: no local card metadata")
+        return None
+
+
+def _spent_target(request):
+    v = request.view
+    chain = v.get('chain') or []
+    if len(chain) != 1 or chain[0].get('controller') == v.get('viewer'):
+        return False
+    link = chain[0]
+    card = link.get('card') or {}
+    code = card.get('base_code') or card.get('code')
+    if not code or not link.get('uid') or card.get('upgrades'):
+        return False
+    team = _team(v.get('viewer'))
+    for s in v.get('sides', ()):
+        if s.get('team') != team:
+            for c in [*s.get('spell_traps', ()), s.get('field_spell')]:
+                if c and c.get('uid') != link['uid']:
+                    return False
+    db = _catalog()
+    data = db.get(code) if db else None
+    return bool(data and data.type & CardType.SPELL and not
+                data.type & (CardType.CONTINUOUS | CardType.EQUIP | CardType.FIELD | CardType.PENDULUM))
+
+
+def _waste(request, o):
+    if request.kind != 'chain' or not request.view or o.kind != 'activate':
+        return False
+    return o.details.get('code') in (5318639, 43898403) and _spent_target(request)
+
+
+# Preserve the original checkpoint for verification. A second AI turn is
+# evidence for scoring only, never a line to commit or a certified win.
+import types as _types
+_absorb_base = _Rollout._absorb
+_run_turns = _Rollout.run
+# Keep the engine's normal visibility, event and LP processing on the one
+# step where we intentionally cross its NewTurn stopping condition.
+_cross = _types.FunctionType(_absorb_base.__code__, dict(globals(), NewTurn=()))
+
+
+def _deeper(self, step):
+    task = self.task
+    if (not task.forced and task.horizon == 'next_turn' and not task.rollout % 2
+            and self.turn_team != self.team and self.decisions + 20 < task.max_decisions
+            and any(isinstance(x, NewTurn) and x.player == self.team for x in step.messages)
+            and not any(isinstance(x, Win) for x in step.messages)):
+        self.stopped = self.horizon_reached = True
+        self._checkpoint = (self._sim_state(), len(self.ours), len(self.responses), len(self.lua))
+        self.stopped = self.horizon_reached = False
+        self.turn_team = self.team
+        self._turn_start_lp()
+        self.task = replace(task, horizon='end_of_turn')
+        return _cross(self, step)
+    return _absorb_base(self, step)
+
+
+def _forecast(self):
+    out = _run_turns(self)
+    if not hasattr(self, '_checkpoint') or out.result.error or not out.result.state:
+        return out
+    state, n, k, j = self._checkpoint
+    future = out.result.state
+    if future.winner or self.stopped:
+        delta = evaluate(future) - evaluate(state)
+        # Avoid crediting speculative next-turn wins as immediate lethal.
+        # Discount nonterminal swing so routine card spending cannot erase
+        # the value of surviving the opponent's actual turn.
+        bonus = max(-1500, min(1500, round(delta * .2)))
+        if future.winner in ('us', 'them'):
+            bonus = 1500 if future.winner == 'us' else -1500
+        object.__setattr__(state, '_tactics', getattr(state, '_tactics', 0) + bonus)
+        object.__setattr__(state, '_forecast', bonus)
+    result = out.result.model_copy(update=dict(state=state, line=out.result.line[:n]))
+    return replace(out, result=result, ours=out.ours[:n], responses=out.responses[:k], lua=out.lua[:j])
+
+
+_Rollout._absorb = _deeper
+_Rollout.run = _forecast
+
+import re as _re
+
+
+@lru_cache(maxsize=4096)
+def _traits(code):
+    db = _catalog()
+    data = db.get(code) if db else None
+    text = (data.desc or '').lower() if data else ''
+    quick = 'quick effect' in text or (data and data.type & (CardType.TRAP | CardType.QUICKPLAY))
+    negate = quick and 'negate' in text
+    remove = quick and any(k in text for k in ('destroy', 'banish', 'return it'))
+    protect = any(k in text for k in ('cannot be destroyed', 'cannot target this card',
+                                      'unaffected by', 'would be destroyed'))
+    recover = any(k in text for k in ('special summon this card from your gy',
+                                      'add this card to your hand', 'if this card is sent to the gy'))
+    cost = _re.search(r'detach (\d+)', text)
+    return (360 if negate else 230 if remove or code in (27204311, 94145021, 32909498, 68304193) else 0, 190 if protect else 0,
+            120 if recover else 0, int(cost[1]) if cost else 0,
+            'discard 1 card' in text, 'once per turn' in text or 'once while face-up' in text)
+
+
+def _potential(self, team, side):
+    seen = set()
+    value = 0
+    for zone in (Location.MZONE, Location.SZONE, Location.HAND, Location.GRAVE):
+        if zone == Location.HAND and team != self.team:
+            continue
+        for c in self._zone(team, zone):
+            if not c or not c.code:
+                continue
+            code = c.alias or c.code
+            if zone == Location.GRAVE:
+                if code == 78474168 and code not in seen:  # Breakthrough Skill
+                    value += 90
+                    seen.add(code)
+                continue
+            if zone == Location.HAND and code not in (14558127, 27204311, 97268402, 94145021):
+                continue
+            if zone != Location.HAND:
+                if c.status & Status.DISABLED or (c.position & Position.FACEDOWN and
+                        (team != self.team or zone != Location.SZONE)):
+                    continue
+            interaction, armor, recycle, materials, discard, shared = _traits(code)
+            if (materials > len(c.overlay_codes) or (discard and not side.hand)
+                    or (code == 27548199 and not c.counters)
+                    or (shared and code in seen)):
+                interaction = 0
+            if code == 69540484 and code not in seen:
+                recycle += 160 if any(x and x.code in (32909498,68304193,31149212,94392192)
+                                      for x in self._zone(team, Location.GRAVE)) else 0
+            if code == 48626373:
+                armor += 180
+            if code == 73542331:
+                armor = 250 if c.overlay_codes else 0
+            if self._responding:
+                recycle = recycle * 3 // 2
+            elif self.hold_turn <= 2:
+                interaction = interaction * 5 // 4
+            value += interaction + armor + recycle
+            seen.add(code)
+    return min(2100, value)

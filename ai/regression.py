@@ -1,0 +1,139 @@
+"""Standalone simulation tests. Run via ai/test.ps1 with the game Python runtime."""
+import json
+import sys
+import ygo_host.duel.simulator as m
+from ygo_engine.config import DeckList,TeamConfig
+import ygo_engine.paths as paths
+manifest = json.loads((paths.Path(internal)/'ygo_res/manifest.json').read_text(encoding='utf8'))
+paths.REPO_ROOT=(paths.Path('../data/ygo-tt-rogue/runtime')/manifest['resources_id']).resolve()
+paths.cdb_dir=lambda:paths.Path('../data/ygo-tt-rogue/BabelCDB').resolve()
+paths.library_path=lambda:paths.Path(internal)/'ygo_res/vendor/build/ocgcore.dll'
+print(paths.library_path(),paths.cdb_paths()[:1]);sys.stdout.flush()
+w=m._Worker()
+
+def game(player,enemy,key,lp=8000,first=1):
+    a=TeamConfig(duelists=(DeckList(main=(46986414,)*18+tuple(player)),),starting_lp=lp)
+    b=TeamConfig(duelists=(DeckList(main=(46986414,)*18+tuple(enemy)),))
+    config=m.DuelConfig(teams=(a,b),first_team=first,shuffle_decks=False)
+    setup=m.SeatSetup(dict(p1='Human',ai='CPU'),(lp,lp),8000,solo='p1')
+    return m.RolloutTask(key,config,setup,'ai',(),b'',m.RolloutPolicy(),0,playout=True)
+
+# A low-ATK, high-DEF special summon must still find direct lethal.
+t=game([], [89631139,20932152,89631139], 'bt',600,0)
+for i in range(22):
+    snap=w.snapshot(t)
+    if not snap.pending:break
+    p=snap.pending.prompt
+    if p.player==1 and p.kind=="idle":break
+    o=next(x for x in p.options if x.kind in ('to_end','pass'))
+    t=m.replace(t,prefix=t.prefix+(p.encode(o.index),),key=t.key+'x')
+
+o=w.rollout(t)
+print(o.result.line,o.result.state.winner)
+assert o.result.state.winner=='us'
+from types import SimpleNamespace as NS
+d=NS(attack=700,defense=1400)
+op=m.PublicOpponent(0,lambda team,loc:[d] if team==0 else [])
+opt=NS(card=NS(controller=0,location=m.Location.MZONE,sequence=0,position=m.Position.FACEUP_DEFENSE,code=20932152),value=0)
+assert op._raise(opt) and not op._raise(opt)
+print('raise ok')
+
+for code in [70368879,81674782]:
+    t=game([code],[5318639],str(code))
+    out=w.rollout(t)
+    print(code,out.result.line,out.result.state.ours.lp,out.result.state.ours.spell_traps)
+    assert not out.result.error
+    if code==70368879:
+        assert out.result.state.ours.lp==9000 and out.result.state.ours.spell_traps==1
+    else:
+        assert out.result.state.ours.spell_traps==0
+
+old=m._Rollout._their_choice
+def log(self,d):
+    c=old(self,d)
+    if d.prompt.kind=='select_card':
+        print('target',d.prompt.options[c[0]].card.code)
+        assert d.prompt.options[c[0]].card.code==81674782
+    return c
+m._Rollout._their_choice=log
+t=game([5318639],[81674782,69540484],'t')
+o=w.rollout(m.replace(t,opponent='break'))
+print(o.result.error,o.result.state.ours.spell_traps)
+assert not o.result.error and o.result.state.ours.spell_traps==1
+m._Rollout._their_choice=old
+
+from types import SimpleNamespace as NS
+def value(code, count=0, off=0, copies=1):
+    c=NS(code=code,alias=0,position=5,status=off,overlay_codes=(1,)*count,counters=())
+    obj=NS(team=1,_responding=False,hold_turn=1,_zone=lambda team,z:[c]*copies if z==m.Location.MZONE else [])
+    return m._potential(obj,1,m.SideState())
+print([value(48626373,n) for n in (0,3)],value(84815190),value(84815190,off=1),value(89631139))
+assert value(48626373,3)>value(48626373)
+assert value(84815190)>value(84815190,off=1)==value(89631139)==0
+assert value(84815190,copies=2)==value(84815190)
+assert value(73542331,1)>value(73542331)==0
+
+t=game([], [20932152], 'forecast',600)
+for i in range(2):
+    o=w.rollout(m.replace(t,rollout=i))
+    st=o.result.state
+    print(o.result.error,o.result.line,st.winner if st else None,getattr(st,'_forecast',None),len(o.ours),len(o.responses))
+    assert st.winner is None and st.horizon_reached
+    assert hasattr(st,'_forecast') == (i==0)
+    if i == 0:
+        assert st._forecast == 1500
+    assert not any('Attack with' in x for x in o.result.line)
+c=NS(type=131074,code=69540484,alias=0,status=0,position=5)
+d=NS(type=131074,code=2000000514,alias=69540484,status=0,position=5)
+assert [m._space_cost([c,d],set(range(2,i+2))) for i in range(4)] == [530,680,980,1630]
+d.status=1
+assert m._space_cost([c,d],set())==50
+d.status=0;d.alias=0
+assert m._space_cost([c,d],set())==50
+
+# Compare the same opponent hand and seed for both choices. Opening a
+# floodgate must beat doing nothing even after the forecast adjustment.
+t = game([20932152,89631139,46986414]*2, [81674782], 'lock')
+offered = w.rollout(t).ours[0].offered
+values = []
+for label in ('Activate Dimensional Fissure', 'End the turn'):
+    option = 'o' + str(offered.index(label))
+    plan = (((option,), offered),)
+    outcomes = [w.rollout(m.replace(t, opponent=mode, first_ids=plan))
+                for mode in ('passive', *m._orders)]
+    assert all(not o.result.error for o in outcomes)
+    worst, = m._robust(outcomes)
+    values.append(m.evaluate(worst.result.state))
+print('Fissure vs pass', values)
+assert values[0] > values[1]
+
+# Play to completion without committing to a live host. Feed every actual
+# turn boundary, bypassing the normal search checkpoint only in this test.
+def play(self, step):
+    for msg in step.messages:
+        if isinstance(msg, m.NewTurn):
+            self.turn_team = msg.player
+            self._turn_start_lp()
+    return m._cross(self,step)
+
+def matches():
+    import time
+    start=time.monotonic()
+    before=m._Rollout._absorb
+    m._Rollout._absorb=play
+    try:
+        for i in range(16):
+            decks = [[69247929,91152256,11091375,44095762,5318639,89631139],
+                     [49881766,77542832,53129443,83764718,20932152,46986414]]
+            if i>=8: decks.reverse()
+            t=game(*decks, 'auto'+str(i),4000,i%2)
+            t=m.replace(t,hide=False,opponent=('passive','v5_body','break','v5_effect')[(i//2)%4],
+                        rollout=i, max_decisions=600)
+            r=w.rollout(t).result
+            print(i,r.error,r.state.winner if r.state else None,r.state.decisions if r.state else 0)
+            sys.stdout.flush()
+            assert not r.error and r.state and r.state.winner
+    finally:
+        m._Rollout._absorb=before
+    print('seconds',time.monotonic()-start)
+matches()

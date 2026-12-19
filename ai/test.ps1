@@ -1,0 +1,48 @@
+# Run in a fresh pwsh process. Requires the installed 0.2.2075 portable data and AI backup.
+$ErrorActionPreference = "Stop"
+Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class GamePy {
+[DllImport("kernel32.dll",CharSet=CharSet.Unicode)] public static extern bool SetDllDirectory(string path);
+[DllImport("python314.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] public static extern void Py_SetPath(string path);
+[DllImport("python314.dll")] public static extern void Py_Initialize();
+[DllImport("python314.dll")] public static extern int PyRun_SimpleString(string code);
+}
+'@
+$internal=(Resolve-Path ../app/resources/sidecar/_internal).Path
+[GamePy]::SetDllDirectory($internal)
+[GamePy]::Py_SetPath("$internal\base_library.zip;$internal")
+[GamePy]::Py_Initialize()
+$status = [GamePy]::PyRun_SimpleString(@'
+
+import sys,os,marshal,zlib,types
+b=open("ai/build.py").read().split('with open("strong.tmp"')[0]
+exec(b.replace('original.tmp','../app/resources/sidecar/ygo-host.pre-ai-2075.bak').replace('with open("hybrid.py"','with open("ai/hybrid.py"'))
+im=image
+s=im.rindex(b'PYZ'+bytes(1))
+entries=dict(marshal.loads(im[s+int.from_bytes(im[s+8:s+12],'big'):]))
+internal=sys.path[1]
+sys._MEIPASS=internal
+import _frozen_importlib as bootstrap
+class Loader:
+ def find_spec(self,fullname,path=None,target=None):
+  if fullname in entries:
+   return bootstrap.spec_from_loader(fullname,self,is_package=bool(entries[fullname][0]))
+ def create_module(self,spec):return None
+ def exec_module(self,m):
+  pkg,o,n=entries[m.__name__]
+  p=os.path.join(internal,*m.__name__.split('.'))
+  m.__file__=os.path.join(p,'__init__.py') if pkg else p+'.py'
+  if pkg:m.__path__=[p]
+  exec(marshal.loads(zlib.decompress(im[s+o:s+o+n])),m.__dict__)
+import _struct
+sys.modules['struct']=_struct
+sys.meta_path.insert(0,Loader())
+import ygo_host.duel.simulator as m
+print(m.RolloutTask,m._Rollout)
+exec(open('ai/regression.py',encoding='utf8').read())
+sys.stdout.flush()
+'@)
+if ($status -ne 0) { throw 'AI regression failed' }

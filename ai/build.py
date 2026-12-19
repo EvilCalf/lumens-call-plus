@@ -9,12 +9,22 @@ toc = start + int.from_bytes(image[start+8:start+12], "big")
 entries = dict(marshal.loads(image[toc:]))
 
 
+def compact(code):
+    # Python 3.14 CO_HAS_DOCSTRING. Keep constant indices and debug locations.
+    values = [compact(c) if isinstance(c, type(code)) else c for c in code.co_consts]
+    if code.co_flags & 0x4000000 and values and isinstance(values[0], str):
+        values[0] = ""
+    return code.replace(co_consts=tuple(values))
+
+
 def patch(key, source):
     _, offset, size = entries[key]
     pos = start + offset
     original = marshal.loads(zlib.decompress(image[pos:pos+size]))
     # Reclaim the module docstring so the archive offsets stay valid.
     original = original.replace(co_consts=("",) + original.co_consts[1:])
+    if key == "ygo_host.duel.simulator":
+        original = compact(original)
     wrapper = compile('exec("ORIGINAL")\n' + source, original.co_filename, "exec")
     wrapper = wrapper.replace(co_consts=tuple(
         original if item == "ORIGINAL" else item for item in wrapper.co_consts
@@ -45,6 +55,7 @@ def explain(state, weights=DEFAULT_WEIGHTS):
         return 160 * min(2, side.hand) + 80 * min(2, side.set_traps)
     terms["reserve"] = reserve(state.ours) - reserve(state.theirs)
     terms["zone_cost"] = -getattr(state, "_zone_cost", 0)
+    terms["tactics"] = getattr(state, "_tactics", 0)
     return terms
 ''')
 
