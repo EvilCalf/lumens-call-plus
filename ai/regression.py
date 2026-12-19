@@ -107,6 +107,56 @@ for label in ('Activate Dimensional Fissure', 'End the turn'):
 print('Fissure vs pass', values)
 assert values[0] > values[1]
 
+# Same decision and trial must produce the same draw for every policy.
+from collections import Counter
+deck_sample = []
+base_load = m._Rollout._load
+
+
+def capture(self, lua, name):
+    error = base_load(self, lua, name)
+    if name == 'hide.lua':
+        deck_sample.append(tuple(c.code for c in self._zone(0, m.Location.DECK) if c))
+    return error
+
+
+cards = [69247929, 77542832, 5318639, 14558127, 20932152, 91152256, 53129443, 11091375, 49881766]
+t = game(cards + [46986414]*5, [], 'deck')
+m._Rollout._load = capture
+try:
+    for trial, mode in [(0, 'passive'), (1, 'break'), (0, 'v5_effect')]:
+        assert not w.rollout(m.replace(t, rollout=trial, opponent=mode)).result.error
+finally:
+    m._Rollout._load = base_load
+assert deck_sample[0] == deck_sample[2] != deck_sample[1]
+assert Counter(deck_sample[0]) == Counter(deck_sample[1]) == Counter([46986414]*18 + cards)
+
+
+def compare(card, hand):
+    task = game(hand, [card], str((card, hand)))
+    offered = w.rollout(task).ours[0].offered
+    states = []
+    for index in (1 if card == 81674782 else 0, offered.index('End the turn')):
+        plan = (((f'o{index}',), offered),)
+        result = w.rollout(m.replace(task, opponent='v5_effect', first_ids=plan)).result
+        assert not result.error and result.state.horizon_reached
+        states.append(result.state)
+    print('Lock vs pass', card, [(s._pressure, m.evaluate(s)) for s in states])
+    return states
+
+
+assert not {71564252, 42009836} & m._unique
+locked, free = compare(71564252, [91152256] + [46986414]*5 + [32807846])
+assert locked._pressure < free._pressure and locked.theirs.deck == free.theirs.deck + 1
+assert not locked.theirs.monsters and free.theirs.monsters[0].atk == 1400
+locked, free = compare(42009836, [20932152])
+assert locked._pressure < free._pressure and not locked.theirs.monsters and free.theirs.monsters
+locked, free = compare(81674782, [81439173])
+assert locked.theirs.graveyard + 1 == free.theirs.graveyard and locked._pressure < free._pressure
+broken, free = compare(42009836, [91152256, 20932152])
+assert not broken.ours.monsters and len(broken.theirs.monsters) == 2
+assert m.evaluate(broken) < m.evaluate(free)
+
 # Play to completion without committing to a live host. Feed every actual
 # turn boundary, bypassing the normal search checkpoint only in this test.
 def play(self, step):

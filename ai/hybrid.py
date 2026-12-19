@@ -44,6 +44,8 @@ _orders = {
 
 
 def _init_v5(self, worker, task, *args, **kwargs):
+    self._freedom = [Counter(), Counter()]
+    self._links = {}
     self._break = task.opponent == 'break'
     self._v5_order = _orders.get(task.opponent)
     if self._v5_order:
@@ -54,6 +56,7 @@ def _init_v5(self, worker, task, *args, **kwargs):
 
 def _reply(self, decision):
     p = decision.prompt
+    _measure(self, p, 1-self.team)
     order = self._v5_order
     if self._break and self.turn_team != self.team:
         if p.kind == 'select_card' and p.min == p.max == 1:
@@ -113,9 +116,10 @@ def _robust(outputs):
             chosen.append(done[scores.index(min(scores))])
         else:
             chosen.append((done or good or group)[0])
-    logger.info("AI V5.5: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d",
+    pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
+    logger.info("AI V5.6: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d",
                 len(outputs), len(groups), compared, changed,
-                sum(hasattr(o.result.state, '_forecast') for o in outputs))
+                sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure))
     return chosen
 
 
@@ -148,7 +152,7 @@ async def _hybrid(self, tasks, budget):
         review.extend((picks + deferred)[:8])
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V5.5: Rust shortlist %d/%d", min(8, len(seen)), len(explore))
+        logger.info("AI V5.6: Rust shortlist %d/%d", min(8, len(seen)), len(explore))
     else:
         review.extend(explore[:24])
     remaining = budget.time_cap_s - (time.monotonic() - started)
@@ -209,7 +213,10 @@ def _zone_state(self):
         cost = _space_cost(self._zone(self.team, Location.SZONE), blocked)
         object.__setattr__(state, '_zone_cost', cost)
         edge = _potential(self, self.team, state.ours) - _potential(self, 1-self.team, state.theirs)
-        object.__setattr__(state, '_tactics', edge)
+        pressure = _mobility(self._freedom[1-self.team])
+        own = _mobility(self._freedom[self.team]) if hasattr(self, '_checkpoint') else 0
+        object.__setattr__(state, '_pressure', pressure)
+        object.__setattr__(state, '_tactics', edge + own - pressure)
     return state
 
 
@@ -251,7 +258,7 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V5.5: redundant backrow %s', o.label)
+            logger.info('AI V5.6: redundant backrow %s', o.label)
         elif passed is not None and o.kind == 'activate':
             if _waste(request, o):
                 scores[i] -= 900
@@ -357,12 +364,14 @@ _cross = _types.FunctionType(_absorb_base.__code__, dict(globals(), NewTurn=()))
 
 def _deeper(self, step):
     task = self.task
+    _events(self, step.messages)
     if (not task.forced and task.horizon == 'next_turn' and not task.rollout % 2
             and self.turn_team != self.team and self.decisions + 20 < task.max_decisions
             and any(isinstance(x, NewTurn) and x.player == self.team for x in step.messages)
             and not any(isinstance(x, Win) for x in step.messages)):
         self.stopped = self.horizon_reached = True
         self._checkpoint = (self._sim_state(), len(self.ours), len(self.responses), len(self.lua))
+        self._freedom[self.team].clear()
         self.stopped = self.horizon_reached = False
         self.turn_team = self.team
         self._turn_start_lp()
@@ -455,3 +464,84 @@ def _potential(self, team, side):
             value += interaction + armor + recycle
             seen.add(code)
     return min(2100, value)
+
+# Use real deck contents only in a replay. Keep hidden field cards blank and
+# use a shared shuffle per trial so competing moves face the same draw.
+_load_v55 = _Rollout._load
+
+
+def _sample_deck(self, lua, name):
+    if name == 'hide.lua':
+        them = 1 - self.team
+        mask = 'c:IsLocation(LOCATION_DECK)'
+        if mask not in lua:
+            raise ValueError('Unexpected deck mask')
+        # In a tag duel only the active deck can be shuffled. Leave inactive
+        # decks masked throughout this rollout to avoid exposing their draws.
+        lua = lua.replace("local id,miss", "local active=Duel.GetFieldGroup(p,LOCATION_DECK,0)\nlocal id,miss")
+        lua = lua.replace(mask, mask + ' and not active:IsContains(c)')
+        skip = 1 + (self.task.rollout * 13 + self.task.decision * 7) % 37
+        lua += f'\nfor i=1,{skip} do Duel.GetRandomNumber(1,1000) end\n' + scramble_lua(them)
+    return _load_v55(self, lua, name)
+
+
+_Rollout._load = _sample_deck
+
+from ygo_engine import messages as _msg
+_our_v55 = _Rollout._our_choice
+
+
+def _measure(self, p, team):
+    if self.turn_team != team or p.kind != 'idle':
+        return
+    choices = set()
+    for o in p.options:
+        if o.kind in ('activate', 'summon', 'spsummon') and o.card:
+            choices.add((o.kind, o.card.code, o.card.location))
+    stats = self._freedom[team]
+    stats['options'] = max(stats['options'], len(choices))
+    stats['extra'] = max(stats['extra'], sum(loc == Location.EXTRA for _, _, loc in choices))
+
+
+def _next_choice(self, decision):
+    if hasattr(self, '_checkpoint'):
+        _measure(self, decision.prompt, self.team)
+    return _our_v55(self, decision)
+
+
+_Rollout._our_choice = _next_choice
+
+
+def _events(self, messages):
+    for x in messages:
+        if isinstance(x, _msg.Chaining):
+            self._links[x.chain_count] = x.triggering_controller
+        elif isinstance(x, (_msg.ChainDisabled, _msg.ChainNegated)):
+            self._links.pop(x.chain_count, None)
+        elif isinstance(x, _msg.ChainSolved):
+            side = self._links.pop(x.chain_count, None)
+            if side in (0,1):
+                self._freedom[side]['effects'] += 1
+        elif isinstance(x, _msg.ChainEnd):
+            self._links.clear()
+        elif isinstance(x, _msg.Draw) and self._links:
+            self._freedom[x.player]['draw'] += len(x.cards)
+        elif isinstance(x, _msg.Move):
+            src, dst = x.previous, x.current
+            if dst.controller not in (0,1):
+                continue
+            f = self._freedom[dst.controller]
+            if dst.location == Location.MZONE and src.location != Location.MZONE:
+                f['bodies'] += 1
+            if src.location == Location.DECK:
+                if dst.location == Location.HAND:
+                    f['search'] += 1
+                if dst.location == Location.GRAVE:
+                    f['mill'] += 1
+
+
+def _mobility(f):
+    # Diminishing caps keep long loops and costly effects below actual wins.
+    return min(1150, sum(min(f[k], cap)*weight for k, cap, weight in (
+        ('options',6,42), ('extra',3,38), ('bodies',4,85), ('effects',5,48),
+        ('search',3,92), ('draw',3,65), ('mill',4,24))))
