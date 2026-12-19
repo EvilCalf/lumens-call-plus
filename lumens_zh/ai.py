@@ -19,9 +19,10 @@ V4_PLUS = "7bfc6ef206c378c510bb4a08fa2d7baf9c001c11512c852f3c841094456135bc"
 V5 = "f7387238aa464cdc30a254c8c03d041cd504b0884e2e4cad23868f3f4c739a23"
 V51 = "49baa49e395585bc1b1b8185cf047419e34e1094f69467c0fc1a7b38d3158971"
 V55 = "d6b2dfeea3dc4eb8909d2c723311f1ca3e5c8d306731edaebc4299822da56c71"
-PLUS = "56c59aa9a01069b6f99f4c22ab362dafede9aeb171185afbcd55f07c4ec97e2b"
+V56 = "56c59aa9a01069b6f99f4c22ab362dafede9aeb171185afbcd55f07c4ec97e2b"
+PLUS = "0d3c5fa733d358ea722eee8131917115b25b439fb4eda79480b02bba4d10c5c2"
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
-            V5: "V5", V51: "V5.1", V55: "V5.5", PLUS: "V5.6"}
+            V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", PLUS: "V5.7"}
 
 
 def slots(binary):
@@ -63,7 +64,7 @@ def build(original):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         (work / "original.tmp").write_bytes(original)
-        for name in ("build.py", "hybrid.py"):
+        for name in ("build.py", "hybrid.py", "strategy.py"):
             shutil.copyfile(ROOT / "ai" / name, work / name)
         subprocess.run([sys.executable, "-c", COMPILER, str(host.HOST.parent / "_internal")],
                        cwd=work, check=True)

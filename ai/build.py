@@ -23,7 +23,7 @@ def patch(key, source):
     original = marshal.loads(zlib.decompress(image[pos:pos+size]))
     # Reclaim the module docstring so the archive offsets stay valid.
     original = original.replace(co_consts=("",) + original.co_consts[1:])
-    if key == "ygo_host.duel.simulator":
+    if key in ("ygo_host.duel.simulator", "ygo_ai.search.evaluate"):
         original = compact(original)
     wrapper = compile('exec("ORIGINAL")\n' + source, original.co_filename, "exec")
     wrapper = wrapper.replace(co_consts=tuple(
@@ -41,23 +41,11 @@ patch('ygo_ai.search.simulator', '''for preset in TIER_BUDGETS.values():
 del preset
 ''')
 
-patch('ygo_ai.search.evaluate', '''from dataclasses import replace
-_resource_weights = replace(DEFAULT_WEIGHTS, card=510.0, backrow=430.0, set_risk=260.0,
-                            lp_caution_per_hand=250.0, unfinished=850.0)
-_base_explain = explain
-def explain(state, weights=DEFAULT_WEIGHTS):
-    if state.winner is not None:
-        return _base_explain(state, weights)
-    if weights is DEFAULT_WEIGHTS:
-        weights = _resource_weights
-    terms = _base_explain(state, weights)
-    def reserve(side):
-        return 160 * min(2, side.hand) + 80 * min(2, side.set_traps)
-    terms["reserve"] = reserve(state.ours) - reserve(state.theirs)
-    terms["zone_cost"] = -getattr(state, "_zone_cost", 0)
-    terms["tactics"] = getattr(state, "_tactics", 0)
-    return terms
-''')
+with open("strategy.py", encoding="utf8") as stream:
+    strategy = "".join(line for line in stream if not line.lstrip().startswith("#"))
+compile(strategy, "strategy.py", "exec")
+patch("ygo_ai.search.evaluate", "exec(" + repr(strategy) + ")")
+
 
 patch('ygo_engine.hidden','''
 hide_lua.__code__ = hide_lua.__code__.replace(co_consts=tuple(

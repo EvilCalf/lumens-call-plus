@@ -19,7 +19,7 @@ $status = [GamePy]::PyRun_SimpleString(@'
 
 import sys,os,marshal,zlib,types
 b=open("ai/build.py").read().split('with open("strong.tmp"')[0]
-exec(b.replace('original.tmp','../app/resources/sidecar/ygo-host.pre-ai-2075.bak').replace('with open("hybrid.py"','with open("ai/hybrid.py"'))
+exec(b.replace('with open("strategy.py"','with open("ai/strategy.py"').replace('original.tmp','../app/resources/sidecar/ygo-host.pre-ai-2075.bak').replace('with open("hybrid.py"','with open("ai/hybrid.py"'))
 im=image
 s=im.rindex(b'PYZ'+bytes(1))
 entries=dict(marshal.loads(im[s+int.from_bytes(im[s+8:s+12],'big'):]))

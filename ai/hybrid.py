@@ -1,11 +1,23 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
 from dataclasses import replace
-from ygo_ai.search.evaluate import evaluate
+from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, classify
 
 _base_pick = _Rollout._pick
 _base_init = _Rollout.__init__
 _base_choice = _Rollout._their_choice
 _base_run = ReplaySimulator._run
+_base_rollouts = ReplaySimulator.rollouts
+
+
+async def _profiled(self, request, *args, **kwargs):
+    self._mode = profile_for(request, self.config.first_team == _team(self.seat))
+    return await _base_rollouts(self, request, *args, **kwargs)
+
+
+def _rank(output, mode):
+    state = output.result.state
+    object.__setattr__(state, '_mode', mode)
+    return evaluate(state)
 
 
 def _guided_pick(self, request):
@@ -44,6 +56,10 @@ _orders = {
 
 
 def _init_v5(self, worker, task, *args, **kwargs):
+    mode, _, policy = task.opponent.partition(':')
+    if policy:
+        task = replace(task, opponent=policy)
+    self._spent = set()
     self._freedom = [Counter(), Counter()]
     self._links = {}
     self._break = task.opponent == 'break'
@@ -51,7 +67,7 @@ def _init_v5(self, worker, task, *args, **kwargs):
     if self._v5_order:
         task = replace(task, opponent='passive')
     _base_init(self, worker, task, *args, **kwargs)
-    self._responding = self.turn_team != self.team
+    self._mode = mode if policy else ('react' if self.turn_team != self.team else 'break')
 
 
 def _reply(self, decision):
@@ -117,13 +133,15 @@ def _robust(outputs):
         else:
             chosen.append((done or good or group)[0])
     pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
-    logger.info("AI V5.6: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d",
+    logger.info("AI V5.7: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
                 len(outputs), len(groups), compared, changed,
-                sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure))
+                sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure),
+                next((o.result.state._mode for o in chosen if hasattr(o.result.state, '_mode')), '-'))
     return chosen
 
 
 async def _hybrid(self, tasks, budget):
+    mode = getattr(self, '_mode', 'break')
     explore = [t for t in tasks if t.playout and not t.forced]
     review = [t for t in tasks if not t.playout or t.forced]
     started = time.monotonic()
@@ -131,7 +149,7 @@ async def _hybrid(self, tasks, budget):
         limit = budget.model_copy(update=dict(time_cap_s=budget.time_cap_s * 0.35))
         outputs = await self._run_native(explore, limit)
         valid = [o for o in outputs or () if o.result.state and o.ours and not o.result.error]
-        valid.sort(key=lambda o: evaluate(o.result.state), reverse=True)
+        valid.sort(key=lambda o: _rank(o, mode), reverse=True)
         by_id = {t.rollout: t for t in explore}
         # Reserve two slots for different openings that native scoring may
         # underrate while the opponent's hand is hidden.
@@ -142,7 +160,7 @@ async def _hybrid(self, tasks, budget):
                 continue
             seen.add(plan)
             task = replace(by_id[output.result.rollout], first_ids=plan)
-            if len(seen) > 6 and plan[0] in openings:
+            if len(seen) > (4 if mode == 'build' else 6) and plan[0] in openings:
                 deferred.append(task)
                 continue
             openings.add(plan[0])
@@ -152,15 +170,16 @@ async def _hybrid(self, tasks, budget):
         review.extend((picks + deferred)[:8])
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V5.6: Rust shortlist %d/%d", min(8, len(seen)), len(explore))
+        logger.info("AI V5.7: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
     else:
         review.extend(explore[:24])
     remaining = budget.time_cap_s - (time.monotonic() - started)
     if remaining <= 0:
         return None
     # Baselines first so a deadline cannot starve later candidates.
-    jobs = review + [replace(t, opponent=mode) for mode in _orders for t in review
+    jobs = review + [replace(t, opponent=style) for style in _orders for t in review
                      if not t.forced and t.opponent == 'passive' and t.horizon == 'next_turn']
+    jobs = [replace(t, opponent=mode + ':' + t.opponent) for t in jobs]
     native = self.native
     self.native = False
     try:
@@ -174,6 +193,7 @@ _Rollout.__init__ = _init_v5
 _Rollout._their_choice = _reply
 _Rollout._pick = _guided_pick
 ReplaySimulator._run = _hybrid
+ReplaySimulator.rollouts = _profiled
 
 # V5.1: charge only occupied, usable backrow slots. Keep the field zone separate.
 from ygo_engine.constants import Status
@@ -216,7 +236,8 @@ def _zone_state(self):
         pressure = _mobility(self._freedom[1-self.team])
         own = _mobility(self._freedom[self.team]) if hasattr(self, '_checkpoint') else 0
         object.__setattr__(state, '_pressure', pressure)
-        object.__setattr__(state, '_tactics', edge + own - pressure)
+        object.__setattr__(state, '_mode', self._mode)
+        object.__setattr__(state, '_tactics', edge + own - pressure * PROFILES[self._mode][7])
     return state
 
 
@@ -258,7 +279,7 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V5.6: redundant backrow %s', o.label)
+            logger.info('AI V5.7: redundant backrow %s', o.label)
         elif passed is not None and o.kind == 'activate':
             if _waste(request, o):
                 scores[i] -= 900
@@ -391,7 +412,7 @@ def _forecast(self):
         # Avoid crediting speculative next-turn wins as immediate lethal.
         # Discount nonterminal swing so routine card spending cannot erase
         # the value of surviving the opponent's actual turn.
-        bonus = max(-1500, min(1500, round(delta * .2)))
+        bonus = max(-1500, min(1500, round(delta * PROFILES[self._mode][8])))
         if future.winner in ('us', 'them'):
             bonus = 1500 if future.winner == 'us' else -1500
         object.__setattr__(state, '_tactics', getattr(state, '_tactics', 0) + bonus)
@@ -403,67 +424,77 @@ def _forecast(self):
 _Rollout._absorb = _deeper
 _Rollout.run = _forecast
 
-import re as _re
-
-
 @lru_cache(maxsize=4096)
 def _traits(code):
     db = _catalog()
     data = db.get(code) if db else None
-    text = (data.desc or '').lower() if data else ''
-    quick = 'quick effect' in text or (data and data.type & (CardType.TRAP | CardType.QUICKPLAY))
-    negate = quick and 'negate' in text
-    remove = quick and any(k in text for k in ('destroy', 'banish', 'return it'))
-    protect = any(k in text for k in ('cannot be destroyed', 'cannot target this card',
-                                      'unaffected by', 'would be destroyed'))
-    recover = any(k in text for k in ('special summon this card from your gy',
-                                      'add this card to your hand', 'if this card is sent to the gy'))
-    cost = _re.search(r'detach (\d+)', text)
-    return (360 if negate else 230 if remove or code in (27204311, 94145021, 32909498, 68304193) else 0, 190 if protect else 0,
-            120 if recover else 0, int(cost[1]) if cost else 0,
-            'discard 1 card' in text, 'once per turn' in text or 'once while face-up' in text)
+    return classify(code, (data.desc or '').lower() if data else '',
+                    data and data.type & (CardType.TRAP | CardType.QUICKPLAY))
 
 
 def _potential(self, team, side):
-    seen = set()
-    value = 0
+    profile = PROFILES[self._mode]
+    seen, reserves, stops = set(), set(), []
+    locks = set()
+    armor_total = recovery = 0
     for zone in (Location.MZONE, Location.SZONE, Location.HAND, Location.GRAVE):
-        if zone == Location.HAND and team != self.team:
-            continue
         for c in self._zone(team, zone):
             if not c or not c.code:
                 continue
             code = c.alias or c.code
+            interaction, armor, recycle, materials, discard, shared, starter, revive, lock = _traits(code)
             if zone == Location.GRAVE:
-                if code == 78474168 and code not in seen:  # Breakthrough Skill
-                    value += 90
-                    seen.add(code)
+                if code not in reserves and (revive or code == 78474168):
+                    recovery += 300
+                    reserves.add(code)
                 continue
-            if zone == Location.HAND and code not in (14558127, 27204311, 97268402, 94145021):
-                continue
-            if zone != Location.HAND:
-                if c.status & Status.DISABLED or (c.position & Position.FACEDOWN and
-                        (team != self.team or zone != Location.SZONE)):
+            if zone == Location.HAND:
+                if code == 32807846:
+                    starter = any(x and x.level in range(1,5) and x.race & 1
+                                  for x in self._zone(team, Location.DECK))
+                if starter and code not in reserves:
+                    recovery += 250
+                    reserves.add(code)
+                if code not in (14558127, 27204311, 97268402, 94145021):
                     continue
-            interaction, armor, recycle, materials, discard, shared = _traits(code)
+                armor = recycle = 0
+            elif c.status & Status.DISABLED or (c.position & Position.FACEDOWN and
+                    (team != self.team or zone != Location.SZONE)):
+                continue
             if (materials > len(c.overlay_codes) or (discard and not side.hand)
                     or (code == 27548199 and not c.counters)
-                    or (shared and code in seen)):
+                    or (team, code) in self._spent or (shared and code in seen)):
                 interaction = 0
             if code == 69540484 and code not in seen:
-                recycle += 160 if any(x and x.code in (32909498,68304193,31149212,94392192)
+                recycle += 360 if any(x and x.code in (32909498,68304193,31149212,94392192)
                                       for x in self._zone(team, Location.GRAVE)) else 0
             if code == 48626373:
                 armor += 180
             if code == 73542331:
-                armor = 250 if c.overlay_codes else 0
-            if self._responding:
-                recycle = recycle * 3 // 2
-            elif self.hold_turn <= 2:
-                interaction = interaction * 5 // 4
-            value += interaction + armor + recycle
+                armor = 410 if c.overlay_codes else 0
+            if lock and zone != Location.HAND and c.position & Position.FACEUP:
+                locks.add(code)
+            if interaction:
+                stops.append((interaction, discard, code))
+            armor_total += armor
+            recovery += recycle
             seen.add(code)
-    return min(2100, value)
+    # Spend a shared discard budget once. Additional answers still help,
+    # but a stack of them has diminishing returns.
+    left, total, count = side.hand, 0, 0
+    covered = False
+    for points, discard, code in sorted(stops, reverse=True):
+        if discard and not left:
+            continue
+        left -= discard
+        total += points / (1 + .28 * count)
+        if points >= 1000 and locks - {code}:
+            covered = True
+        count += 1
+    if covered:
+        armor_total += 220
+    return round(total * profile[4] + armor_total * profile[5] + recovery * profile[6])
+
 
 # Use real deck contents only in a replay. Keep hidden field cards blank and
 # use a shared shuffle per trial so competing moves face the same draw.
@@ -516,6 +547,8 @@ def _events(self, messages):
     for x in messages:
         if isinstance(x, _msg.Chaining):
             self._links[x.chain_count] = x.triggering_controller
+            if x.code == 84815190 and x.description & 0xfffff == 1:
+                self._spent.add((x.triggering_controller, x.code))
         elif isinstance(x, (_msg.ChainDisabled, _msg.ChainNegated)):
             self._links.pop(x.chain_count, None)
         elif isinstance(x, _msg.ChainSolved):
@@ -528,6 +561,8 @@ def _events(self, messages):
             self._freedom[x.player]['draw'] += len(x.cards)
         elif isinstance(x, _msg.Move):
             src, dst = x.previous, x.current
+            if src.location == Location.MZONE and dst.location != Location.MZONE:
+                self._spent.discard((src.controller, x.code))
             if dst.controller not in (0,1):
                 continue
             f = self._freedom[dst.controller]

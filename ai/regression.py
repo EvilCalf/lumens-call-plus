@@ -65,13 +65,60 @@ m._Rollout._their_choice=old
 from types import SimpleNamespace as NS
 def value(code, count=0, off=0, copies=1):
     c=NS(code=code,alias=0,position=5,status=off,overlay_codes=(1,)*count,counters=())
-    obj=NS(team=1,_responding=False,hold_turn=1,_zone=lambda team,z:[c]*copies if z==m.Location.MZONE else [])
+    obj=NS(team=1,_mode="build",_spent=set(),_zone=lambda team,z:[c]*copies if z==m.Location.MZONE else [])
     return m._potential(obj,1,m.SideState())
 print([value(48626373,n) for n in (0,3)],value(84815190),value(84815190,off=1),value(89631139))
 assert value(48626373,3)>value(48626373)
 assert value(84815190)>value(84815190,off=1)==value(89631139)==0
 assert value(84815190,copies=2)==value(84815190)
 assert value(73542331,1)>value(73542331)==0
+
+# A hypothetical 2000 ATK omni-negate should beat a 3000 ATK vanilla
+# on a contested board. Damage near lethal must still matter.
+def compare_board(mode, atk, bonus=0, lp=8000):
+    field = m.SideState(lp=lp, monsters=[m.MonsterState(atk=atk)])
+    rival = m.SideState(lp=8000, monsters=[m.MonsterState(atk=1000)])
+    st = m.SimState(ours=field, theirs=rival, horizon_reached=True)
+    object.__setattr__(st, '_tactics', bonus)
+    return m._rank(NS(result=NS(state=st)), mode)
+
+
+for mode, profile in m.PROFILES.items():
+    vanilla = compare_board(mode, 3000)
+    negate = compare_board(mode, 2000, 1200*profile[4])
+    print(mode, '3000 vanilla vs 2000 negate', vanilla, negate)
+    assert negate > vanilla
+    near = [compare_board(mode, 1000, lp=n) for n in (1499,1500,1501)]
+    assert near[1] - near[0] == 1 and 0 < near[2] - near[1] < 1
+
+for turn, player, health, mode in ((1,'ai',8000,'build'), (2,'p1',8000,'react'),
+                                  (4,'ai',8000,'break'), (5,'ai',900,'endgame')):
+    req = NS(turn=turn, view=dict(viewer='ai', turn_player=player, team_lp=[health,8000]))
+    assert m.profile_for(req, True) == mode
+assert m.profile_for(NS(turn=2,view={}),False) == 'break'
+assert m._traits(84815190)[0] > m._traits(48626373)[0] > m._traits(14558127)[0] > m._traits(5318639)[0]
+
+def fake_card(code):
+    return NS(code=code,alias=0,position=5,status=0,overlay_codes=(),counters=())
+
+
+zones = {m.Location.MZONE:[fake_card(84815190)]}
+probe = NS(team=1, _mode='build', _spent=set(), _links={},
+           _zone=lambda team,z:zones.get(z,[]))
+power = lambda: m._potential(probe, 1, m.SideState())
+single = power()
+zones[m.Location.SZONE] = [fake_card(81674782)]
+assert power() > single
+link = m._msg.Chaining(code=84815190, location=m.LocInfo(controller=1, location=4, sequence=0, position=1),
+                       triggering_controller=1, triggering_location=4, triggering_sequence=0,
+                       description=(84815190<<20)+1, chain_count=1)
+m._events(probe,[link])
+assert power() == 0
+zones.clear()
+zones[m.Location.HAND] = [fake_card(32807846)]
+assert power() == 0
+zones[m.Location.DECK] = [NS(level=4,race=1)]
+assert power() > 0
 
 t=game([], [20932152], 'forecast',600)
 for i in range(2):
