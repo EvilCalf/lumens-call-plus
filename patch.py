@@ -453,6 +453,11 @@ def apply(level):
                 r'`\$\{(\w+)\.count\} \$\{\1\.name\} counter\$\{\1\.count===1\?``:`s`\}`',
                 r'`${\1.count}个${\1.name}`', original)
             scoped += count
+            # The duel log formats counters separately from the card's counter badge.
+            original, count = re.subn(
+                r'`\$\{(\w+)\.name\} counters: \$\{\1\.count\}`',
+                r'`${\1.count}个${\1.name}`', original)
+            scoped += count
             before = original
             original = original.replace("u=a.target_uid===null?`directly`:", "u=a.target_uid===null?`对手`:")
             scoped += int(original != before)

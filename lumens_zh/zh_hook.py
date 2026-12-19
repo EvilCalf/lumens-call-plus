@@ -380,7 +380,11 @@ class Translator:
             out = {}
             for k, v in node.items():
                 system_prompt = (effect_option and k == "label") or (prompt_kind is not None and k == "title")
-                if k in _DROP:
+                # This core name is also used as a client identifier, so its global translation is skipped.
+                if (k == "name" and v == "Dark World"
+                        and (node.get("id") == "dark_world" or node.get("core_id") == "dark_world")):
+                    out[k] = self.words.get("Dark World", v)
+                elif k in _DROP:
                     out[k] = self._effect_span(v, card)
                 elif k == "status" and isinstance(v, str) and {"treasure_id", "treasure_kind", "slots", "actions"} <= node.keys():
                     out[k] = self.text(v)
@@ -496,3 +500,26 @@ def install(server_module: Any, *, printed_aliases: bool = False) -> None:
 
         host.__init__ = init_clearing
     logger.info("zh-patch: %d texts, %d card names, %d templates", len(tr.exact), len(tr.names), len(tr.templates))
+
+
+# BEGIN LOCAL CLAUDE LOADER
+_zh_install_without_local_claude = install
+
+
+def install(server_module: Any, **kwargs: Any) -> None:
+    _zh_install_without_local_claude(server_module, **kwargs)
+    bridge = _DIR / "claude_local.py"
+    if not bridge.is_file():
+        return
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_lumens_claude_local", bridge)
+        if spec is None or spec.loader is None:
+            raise ImportError("Cannot load local Claude configuration")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.install()
+    except Exception as exc:
+        logger.error("Local Claude configuration could not be loaded (%s)", type(exc).__name__)
+# END LOCAL CLAUDE LOADER
