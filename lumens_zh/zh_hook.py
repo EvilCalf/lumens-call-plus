@@ -97,6 +97,15 @@ class Translator:
         hit = self.exact.get(s)
         if hit is not None:
             return hit
+        # The boss joins a black-fire line and a graveyard recovery at a colon.
+        fire = re.fullmatch(
+            r"(?:(.+[.!?])\s+)?(.+?) burns with black fire fed by (.+?): "
+            r"(.+?) comes back from my Graveyard to my hand!", s)
+        if fire:
+            intro, dragon, fuel, recovered = fire.groups()
+            return ((self.text(intro) if intro else "") +
+                    f"{self.text(dragon)}燃起由{self.text(fuel)}助燃的黑色火焰："
+                    f"{self.text(recovered)}从我的墓地回到手卡！")
         # Statue riddle feedback is assembled from several independently translated parts.
         reveal = re.fullmatch(
             r"The (left|right) statue told the truth \(you were (right|wrong)\)\. "

@@ -230,6 +230,7 @@
  "{s} jumps from my Deck into my hand": "{s}从我的卡组跳到我手里",
  "{s} finds its way into my hand": "{s}来到了我的手卡",
  "{s} comes back from my Graveyard to my hand": "{s}从我的墓地回到手卡",
+ "{s} comes back from my Graveyard to my hand!": "{s}从我的墓地回到手卡！",
  "{s} returns to my hand": "{s}回到我的手卡",
  "I draw {n} more cards": "我再抽 {n} 张卡",
  "{n} more cards are mine": "又有 {n} 张卡归我了",
