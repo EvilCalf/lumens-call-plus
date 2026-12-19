@@ -9,6 +9,7 @@ _work/effect_sources.jsonl
 _work/effect_work/
 backup/
 translations/_misses.jsonl
+translations/NAME_INDEX.md
 
 game-path.txt
 /dist/
