@@ -60,6 +60,8 @@ def explain(state, weights=DEFAULT_WEIGHTS):
     terms['reserve'] = reserve(state.ours) - reserve(state.theirs)
     terms['zone_cost'] = -getattr(state, '_zone_cost', 0)
     terms['tactics'] = getattr(state, '_tactics', 0)
+    terms['exposure'] = -getattr(state, '_exposure', 0)
+    terms['sample'] = getattr(state, '_sample_adjust', 0)
     return terms
 
 import re
@@ -76,7 +78,12 @@ def classify(code, text, fast):
         elif 'banish' in text or 'return it' in text:
             stop = 825
         elif 'destroy' in text:
-            stop = 630
+            if 'spell/trap' in text or 'spell or trap' in text:
+                stop = 310
+            elif 'summons a monster' in text or 'summoned' in text:
+                stop = 470
+            else:
+                stop = 630 if 'monster' in text else 750
     if code in (27204311, 94145021, 32909498, 68304193):
         stop = 650
     if code in (14558127, 97268402):
@@ -96,5 +103,30 @@ def classify(code, text, fast):
                                    'your opponent cannot special summon',
                                    'is banished instead', 'can only special summon once'))
     cost = re.search(r'detach (\d+)', text)
+    equipped = 'equipped monster' in text or 'equipped with this card' in text
     return (stop, armor, recycle, int(cost[1]) if cost else 0,
-            'discard 1 card' in text, once, starter, revive, lock)
+            'discard 1 card' in text, once, starter, revive, lock, equipped)
+
+def paired(outputs, log):
+    # Keep the original trace for verification. Never convert a speculative
+    # second draw into a winning line or replay it against the first deck.
+    other = {o.result.rollout: o for o in outputs
+             if o.result.playout and o.result.candidate == -2 and not o.result.error}
+    for o in outputs:
+        r = o.result
+        if not r.playout:
+            yield o
+        elif r.candidate != -2 and not r.error:
+            alt = other.get(r.rollout)
+            if not alt or not o.ours or not alt.ours or o.ours[0].option_ids != alt.ours[0].option_ids:
+                continue
+            a, b = r.state, alt.result.state
+            if not a or not b or not (a.winner or a.horizon_reached) or not (b.winner or b.horizon_reached):
+                continue
+            if a.winner != b.winner:
+                continue
+            x, y = evaluate(a), evaluate(b)
+            if not a.winner:
+                object.__setattr__(a, '_sample_adjust', (y-x)/2)
+            log.info('AI V5.8: line=%d samples=%.0f/%.0f score=%.0f', r.rollout,x,y,evaluate(a))
+            yield o

@@ -204,6 +204,47 @@ broken, free = compare(42009836, [91152256, 20932152])
 assert not broken.ours.monsters and len(broken.theirs.monsters) == 2
 assert m.evaluate(broken) < m.evaluate(free)
 
+# Reconstruct the Union opening with the same backrow for both positions.
+armor = 39890958
+assert value(armor) == value(23265594) == 0
+assert m._traits(60082869)[0] < m._traits(4206964)[0] < m._traits(44095762)[0]
+zones.clear()
+equipped = fake_card(armor)
+equipped.equip_target = None
+zones[m.Location.SZONE] = [equipped]
+assert power() == 0
+equipped.equip_target = NS(controller=1, sequence=0)
+assert power() > 0
+
+t = game([38492752, 38049934, 30303854, 74845897, 52786469],
+         [4206964, armor, armor, 60082869, 23265594], 'armor')
+offered = w.rollout(t).ours[0].offered
+plans = []
+for i, action in enumerate(('Normal Summon', 'Set')):
+    index = offered.index(action + ' Heavy Mech Support Armor')
+    trial = w.rollout(m.replace(t, first_ids=(((f'o{index}',), offered),)))
+    assert trial.result.line[1:3] == ['Set Dust Tornado', 'Set Trap Hole']
+    plan = tuple((tuple(s.option_ids), tuple(s.offered)) for s in trial.ours[:4])
+    plans.append(m.replace(t, first_ids=plan, candidate=-1, rollout=i))
+
+
+async def run_jobs(self, jobs, budget):
+    assert len(jobs) == 16
+    return [w.rollout(job) for job in jobs]
+
+
+original_run = m._base_run
+m._base_run = run_jobs
+try:
+    m._hybrid(NS(native=False, _mode='build'), plans, m.SearchBudget()).send(None)
+except StopIteration as completed:
+    attack, defense = [o.result.state for o in completed.value]
+finally:
+    m._base_run = original_run
+print('Union attack vs set', m.evaluate(attack), m.evaluate(defense))
+assert attack._exposure > defense._exposure == 0
+assert m.evaluate(defense) > m.evaluate(attack)
+
 # Play to completion without committing to a live host. Feed every actual
 # turn boundary, bypassing the normal search checkpoint only in this test.
 def play(self, step):

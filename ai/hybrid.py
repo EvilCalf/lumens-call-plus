@@ -1,6 +1,6 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
 from dataclasses import replace
-from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, classify
+from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, classify, paired
 
 _base_pick = _Rollout._pick
 _base_init = _Rollout.__init__
@@ -59,6 +59,7 @@ def _init_v5(self, worker, task, *args, **kwargs):
     mode, _, policy = task.opponent.partition(':')
     if policy:
         task = replace(task, opponent=policy)
+    self._trial = int(task.candidate == -2) if task.playout and policy else task.rollout
     self._spent = set()
     self._freedom = [Counter(), Counter()]
     self._links = {}
@@ -66,7 +67,11 @@ def _init_v5(self, worker, task, *args, **kwargs):
     self._v5_order = _orders.get(task.opponent)
     if self._v5_order:
         task = replace(task, opponent='passive')
-    _base_init(self, worker, task, *args, **kwargs)
+    # Guided routes use the same future-policy seed for each draw sample.
+    # Keep the original rollout id on output for the engine's replay cache.
+    seed_task = replace(task, rollout=self._trial) if task.playout and task.first_ids else task
+    _base_init(self, worker, seed_task, *args, **kwargs)
+    self.task = task
     self._mode = mode if policy else ('react' if self.turn_team != self.team else 'break')
 
 
@@ -133,7 +138,7 @@ def _robust(outputs):
         else:
             chosen.append((done or good or group)[0])
     pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
-    logger.info("AI V5.7: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
+    logger.info("AI V5.8: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
                 len(outputs), len(groups), compared, changed,
                 sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure),
                 next((o.result.state._mode for o in chosen if hasattr(o.result.state, '_mode')), '-'))
@@ -170,7 +175,7 @@ async def _hybrid(self, tasks, budget):
         review.extend((picks + deferred)[:8])
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V5.7: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
+        logger.info("AI V5.8: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
     else:
         review.extend(explore[:24])
     remaining = budget.time_cap_s - (time.monotonic() - started)
@@ -179,12 +184,17 @@ async def _hybrid(self, tasks, budget):
     # Baselines first so a deadline cannot starve later candidates.
     jobs = review + [replace(t, opponent=style) for style in _orders for t in review
                      if not t.forced and t.opponent == 'passive' and t.horizon == 'next_turn']
+    if explore:
+        jobs += [replace(t, candidate=-2) for t in jobs if t.playout and not t.forced]
     jobs = [replace(t, opponent=mode + ':' + t.opponent) for t in jobs]
     native = self.native
     self.native = False
     try:
         results = await _base_run(self, jobs, budget.model_copy(update=dict(time_cap_s=remaining)))
-        return _robust(results) if results and len(jobs) > len(review) else results
+        if not results or len(jobs) == len(review):
+            return results
+        selected = _robust(results)
+        return list(paired(selected, logger)) if explore else selected
     finally:
         self.native = native
 
@@ -232,6 +242,8 @@ def _zone_state(self):
                    if z.location == 'spell_trap' and 0 <= z.seq < 5}
         cost = _space_cost(self._zone(self.team, Location.SZONE), blocked)
         object.__setattr__(state, '_zone_cost', cost)
+        if self._mode == 'build' and not hasattr(self, '_checkpoint'):
+            object.__setattr__(state, '_exposure', getattr(self,'_risk',0))
         edge = _potential(self, self.team, state.ours) - _potential(self, 1-self.team, state.theirs)
         pressure = _mobility(self._freedom[1-self.team])
         own = _mobility(self._freedom[self.team]) if hasattr(self, '_checkpoint') else 0
@@ -279,7 +291,7 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V5.7: redundant backrow %s', o.label)
+            logger.info('AI V5.8: redundant backrow %s', o.label)
         elif passed is not None and o.kind == 'activate':
             if _waste(request, o):
                 scores[i] -= 900
@@ -296,11 +308,11 @@ def _attack_probe(self, request):
     if self.turn_team != self.team or self.task.forced or request.turn <= 1:
         return
     options = request.options
-    if request.kind == 'battle' and not self.task.rollout % 2:
+    if request.kind == 'battle' and not self._trial % 2:
         direct = [o for o in options if o.kind == 'attack' and o.details.get('can_direct')]
         if direct:
             return max(direct, key=lambda o: o.details.get('atk') or 0)
-    if self.task.rollout % 2:
+    if self._trial % 2:
         return
     if request.kind == 'position' and request.phase == 'main1':
         return next((o for o in options if 'attack position' in o.label.lower()
@@ -386,7 +398,7 @@ _cross = _types.FunctionType(_absorb_base.__code__, dict(globals(), NewTurn=()))
 def _deeper(self, step):
     task = self.task
     _events(self, step.messages)
-    if (not task.forced and task.horizon == 'next_turn' and not task.rollout % 2
+    if (not task.forced and task.horizon == 'next_turn' and not self._trial % 2
             and self.turn_team != self.team and self.decisions + 20 < task.max_decisions
             and any(isinstance(x, NewTurn) and x.player == self.team for x in step.messages)
             and not any(isinstance(x, Win) for x in step.messages)):
@@ -442,7 +454,9 @@ def _potential(self, team, side):
             if not c or not c.code:
                 continue
             code = c.alias or c.code
-            interaction, armor, recycle, materials, discard, shared, starter, revive, lock = _traits(code)
+            interaction, armor, recycle, materials, discard, shared, starter, revive, lock, equip = _traits(code)
+            if equip and (zone != Location.SZONE or not c.equip_target):
+                armor = 0
             if zone == Location.GRAVE:
                 if code not in reserves and (revive or code == 78474168):
                     recovery += 300
@@ -511,7 +525,7 @@ def _sample_deck(self, lua, name):
         # decks masked throughout this rollout to avoid exposing their draws.
         lua = lua.replace("local id,miss", "local active=Duel.GetFieldGroup(p,LOCATION_DECK,0)\nlocal id,miss")
         lua = lua.replace(mask, mask + ' and not active:IsContains(c)')
-        skip = 1 + (self.task.rollout * 13 + self.task.decision * 7) % 37
+        skip = 1 + (self._trial * 13 + self.task.decision * 7) % 37
         lua += f'\nfor i=1,{skip} do Duel.GetRandomNumber(1,1000) end\n' + scramble_lua(them)
     return _load_v55(self, lua, name)
 
@@ -580,3 +594,21 @@ def _mobility(f):
     return min(1150, sum(min(f[k], cap)*weight for k, cap, weight in (
         ('options',6,42), ('extra',3,38), ('bodies',4,85), ('effects',5,48),
         ('search',3,92), ('draw',3,65), ('mill',4,24))))
+
+
+_end_v57 = _Rollout._turn_end
+
+
+def _exposed(self):
+    _end_v57(self)
+    if self._mode != 'build' or hasattr(self, '_checkpoint'):
+        return
+    threats = [c.attack for c in self._zone(1-self.team, Location.HAND)
+               if c and c.type & CardType.MONSTER and 0 < c.level <= 4]
+    weak = [c.attack for c in self._zone(self.team, Location.MZONE)
+            if c and c.position & Position.FACEUP_ATTACK and c.attack < 1200]
+    if threats and weak:
+        self._risk = min(360, max(0, max(threats)-min(weak)) * .3)
+
+
+_Rollout._turn_end = _exposed
