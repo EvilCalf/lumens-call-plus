@@ -128,5 +128,5 @@ def paired(outputs, log):
             x, y = evaluate(a), evaluate(b)
             if not a.winner:
                 object.__setattr__(a, '_sample_adjust', (y-x)/2)
-            log.info('AI V6.0: line=%d samples=%.0f/%.0f score=%.0f', r.rollout,x,y,evaluate(a))
+            log.info('AI V6.1: line=%d samples=%.0f/%.0f score=%.0f', r.rollout,x,y,evaluate(a))
             yield o

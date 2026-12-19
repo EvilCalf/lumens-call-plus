@@ -50,10 +50,10 @@ def lua_index():
             db = json.loads(zlib.decompress(f.read()))
         if not isinstance(db, dict) or not db or any(len(r)!=17 for rows in db.values() for r in rows):
             raise ValueError
-        log.info('AI V6.0: Lua index %d cards',len(db))
+        log.info('AI V6.1: Lua index %d cards',len(db))
         return db
     except (OSError, ValueError, TypeError, zlib.error, AttributeError):
-        log.warning('AI V6.0: no Lua index, using text')
+        log.warning('AI V6.1: no Lua index, using text')
         return {}
 
 def lua_traits(code, zone, materials, hand, lp):

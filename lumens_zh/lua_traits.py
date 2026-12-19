@@ -46,6 +46,44 @@ def referenced(expr, funcs):
     return body + ' ' + ' '.join(funcs.get(k, '') for k in re.findall(r'\bs\.\w+', body))
 
 
+def response_percent(event, condition):
+    """Estimate coverage on the other player's turn, not activation legality."""
+    # Only inspect mandatory predicates in the condition's own return.
+    # Helper functions and alternative branches may describe different turns.
+    # Common paired windows: (my Battle Phase) or (their Main Phase).
+    paired = re.search(r'Duel\.IsTurnPlayer\(tp\)\s+and\s+Duel\.Is\w+Phase\(\)\)\s+or\s+'
+                       r'\(Duel\.IsTurnPlayer\(1-tp\)\s+and\s+(Duel\.Is\w+Phase\(\))', condition)
+    if paired:
+        condition = 'return ' + paired[1]
+    parts = re.split(r'\breturn\b', condition)
+    expr = parts[1] if len(parts) == 2 else ''
+    if re.search(r'\bor\b|\bnot\s*\(', expr):
+        expr = ''
+    terms = [re.sub(r'\s+', '', t).lstrip('(') for t in re.split(r'\band\b', expr)]
+    own = ('Duel.IsTurnPlayer(tp)', 'Duel.GetTurnPlayer()==tp', 'tp==Duel.GetTurnPlayer()',
+           'Duel.GetTurnPlayer()~=1-tp', 'notDuel.IsTurnPlayer(1-tp)')
+    if any(t.startswith(own) or re.match(r'Duel\.Is(?:Main|Battle|Standby|End|Draw)Phase\(tp\)', t)
+           for t in terms):
+        return 0
+    if 'ATTACK_ANNOUNCE' in event:
+        return 80
+    phases = [event]
+    for t in terms:
+        if t.startswith(('Duel.IsPhase(', 'Duel.GetCurrentPhase()==', 'ph==')):
+            phases.append(t)
+        match = re.match(r'Duel\.Is(\w+)Phase\(', t)
+        if match:
+            phases.append('PHASE_' + match[1].upper())
+    if 'ph>PHASE_MAIN1' in terms and any(t.startswith('ph<PHASE_MAIN2') for t in terms):
+        phases.append('PHASE_BATTLE')
+    window = ' '.join(phases)
+    if re.search(r'PHASE_(?:DRAW|STANDBY|END)', window):
+        return 35
+    if re.search(r'PHASE_(?:BATTLE|DAMAGE)|EVENT_(?:BATTLE|PRE_DAMAGE|DAMAGE_STEP)', window):
+        return 55
+    return 85 if 'PHASE_MAIN' in window else 100
+
+
 def row(e, funcs, kind):
     typ, event, cat = (e.get(k, '') for k in ('Type', 'Code', 'Category'))
     cond, target, cost, op = (referenced(e.get(k, ''), funcs)
@@ -63,7 +101,8 @@ def row(e, funcs, kind):
     if fast:
         if 'CATEGORY_NEGATE' in cat:
             narrow = any(k in cond for k in ('IsActiveType', 'IsHasCategory', 'IsHasType',
-                                              'GetOperationInfo', 'IsRace', 'IsSetCard'))
+                                              'GetOperationInfo', 'IsRace', 'IsSetCard',
+                                              'IsMonsterEffect', 'IsSpellTrapEffect'))
             stop = 1200 if event == 'EVENT_CHAINING' and 'IsChainNegatable' in cond and not narrow else 720
         elif 'CATEGORY_DISABLE' in cat:
             stop = 720
@@ -86,6 +125,10 @@ def row(e, funcs, kind):
     starter = 'CATEGORY_SEARCH' in cat or ('CATEGORY_SPECIAL_SUMMON' in cat and 'LOCATION_DECK' in target)
     if not (stop or armor or lock or recycle or starter or 'TYPE_IGNITION' in typ):
         return
+    # Keep a zero-score record so text fallback cannot restore an own-turn negate.
+    if stop:
+        check = e.get('Condition', '')
+        stop = round(stop * response_percent(event, funcs.get(check, check)) / 100)
     detach = re.search(r'DetachFromSelf\(\s*(\d+)|CheckRemoveOverlayCard\(\s*\w+,\s*(\d+)', cost)
     materials = int(detach[1] or detach[2]) if detach else 0
     discard = 'DiscardHand' in cost or 'DiscardFromHand' in cost

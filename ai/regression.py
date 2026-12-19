@@ -24,6 +24,14 @@ for code in (39890958, 23265594):
 baronne = db['84815190']
 assert any('TYPE_IGNITION' in r[13] and r[1] == 0 for r in baronne)
 assert any('TYPE_QUICK_O' in r[13] and r[1] == 1200 for r in baronne)
+assert '16006416' in db and m._traits(16006416)[0] == 0  # own turn only
+assert m._traits(9349094)[0] == 1200  # opponent's turn
+assert m._traits(3356494)[0] == round(630 * .85)  # opponent's Main Phase
+assert m._traits(2061963)[0] == round(720 * .55)  # battle-only monster negate
+assert m._traits(6547248)[0] == round(825 * .35)  # Standby Phase
+assert m._traits(49139666)[0] == round(750 * .85)  # own Battle / opponent Main
+assert m._traits(46772449)[0] == round(750 * 55 / 100)  # own Main / opponent Battle
+assert m._traits(44095762)[0] == round(630 * .80)  # attack declaration
 assert m._traits(48626373, m.Location.MZONE, 2)[0] == 0
 assert m._traits(48626373, m.Location.MZONE, 3)[0] == 825
 assert m._traits(48626373, m.Location.MZONE, 0)[8]

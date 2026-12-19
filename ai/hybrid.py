@@ -139,7 +139,7 @@ def _robust(outputs):
         else:
             chosen.append((done or good or group)[0])
     pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
-    logger.info("AI V6.0: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
+    logger.info("AI V6.1: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
                 len(outputs), len(groups), compared, changed,
                 sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure),
                 next((o.result.state._mode for o in chosen if hasattr(o.result.state, '_mode')), '-'))
@@ -176,7 +176,7 @@ async def _hybrid(self, tasks, budget):
         review.extend((picks + deferred)[:8])
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V6.0: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
+        logger.info("AI V6.1: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
     else:
         review.extend(explore[:24])
     remaining = budget.time_cap_s - (time.monotonic() - started)
@@ -292,7 +292,7 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V6.0: redundant backrow %s', o.label)
+            logger.info('AI V6.1: redundant backrow %s', o.label)
         elif passed is not None and o.kind == 'activate':
             if _waste(request, o):
                 scores[i] -= 900
