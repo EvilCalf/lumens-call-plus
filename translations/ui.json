@@ -1362,6 +1362,7 @@
  "Main Deck minimum: ": "主卡组最低卡数： ",
  "{0}: double-click or drag to {1}": "{0}：双击或拖动至{1}",
  "Counterfeit": "赝品",
+ "It can’t be played and stays in your Main Deck until a shop removes it.": "这张卡无法使用，且会一直留在你的主卡组中，直到在商店将其移除。",
  "Select a card to see it in full.": "选择一张卡查看完整信息。",
  "Give it to {0}? Once per world": "交给{0}？每个世界一次",
  "Partner hearts: give {0} one card per world. It lands in their collection.": "搭档之心：每个世界可以送给{0}一张卡，卡会进入对方的收藏。",
