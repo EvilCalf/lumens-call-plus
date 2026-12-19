@@ -310,6 +310,12 @@ def apply(level):
         # These display labels also occur in comparisons and identifiers elsewhere, so translate only
         # their known presentation sites rather than adding globally unsafe dictionary entries.
         scoped = 0
+        if level >= 3 and path.name.startswith("EventScreen-"):
+            # The dice-net R button rotates the net; "Turn" elsewhere can mean a duel turn.
+            original, count = re.subn(
+                r'("aria-keyshortcuts":`R`,onClick:\(\)=>[\w$]+\([\w$]+\),children:)`Turn`',
+                r'\1`旋转`', original)
+            scoped += count
         if level >= 3 and path.name.startswith(("UpgradeChoice-", "BonfireScreen-")):
             # Card names and the connecting text are separate UI nodes.
             original, count = re.subn(r'(\.card\.name,)` becomes `(,\(0,\w+\.jsx\)\(`strong`)',
