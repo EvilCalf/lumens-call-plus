@@ -41,7 +41,7 @@ def _same_effect(en, zh):
     return bool(hits) and all(z.search(zh) for z in hits)
 
 
-def card_dicts(card_db_dir, official_names=None):
+def card_dicts(card_db_dir, official_names=None, *, display_names=None):
     """(names, texts): English card name -> Chinese, English card text (and effect string) -> Chinese."""
     zh = sqlite3.connect(f"{ZH_CDB.resolve().as_uri()}?mode=ro", uri=True)
     cols = ["name", "desc", *_EFFECT_COLUMNS]
@@ -57,6 +57,10 @@ def card_dicts(card_db_dir, official_names=None):
             en_name, en_desc, zh_name, zh_desc = row[1], row[2], z[0], z[1]
             if en_name and zh_name and en_name != zh_name:
                 names[en_name][zh_name] += 1
+                # The game may display a printed name different from BabelCDB's spelling.
+                display_name = (display_names or {}).get(row[0])
+                if display_name and display_name != en_name and display_name != zh_name:
+                    names[display_name][zh_name] += 1
             if en_desc and zh_desc:
                 variants = {en_desc, _UNOFFICIAL.sub("", en_desc), en_desc.replace("\r\n", "\n"),
                             _UNOFFICIAL.sub("", en_desc).replace("\r\n", "\n")}

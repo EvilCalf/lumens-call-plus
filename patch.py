@@ -142,7 +142,12 @@ def _official_card_names(game):
 
 def build_tables(game, level, unsafe, *, skip_effects=False):
     """What each side gets: the hook's data and the bundles' lookup + templates."""
-    names, card_texts = dicts.card_dicts(game.card_db_dir, _official_card_names(game))
+    try:
+        rarities = json.loads(_read(game.tree / "content" / "game" / "card_rarities.json"))
+    except (OSError, ValueError, IndexError):
+        rarities = []
+    display_names = {card["passcode"]: card["name"] for card in rarities}
+    names, card_texts = dicts.card_dicts(game.card_db_dir, _official_card_names(game), display_names=display_names)
     sys_exact, sys_tpl = dicts.system_strings()
     exact = {**card_texts, **sys_exact}
     templates = dict(sys_tpl)

@@ -294,7 +294,8 @@ class Translator:
     def _compound(self, s: str) -> str | None:
         """A card name with words around it ("Bulwark Big Spellproof Kuriboh", "Kuriboh LV"): the card's
         Chinese name, and the upgrade words before and after it."""
-        words = s.split(" ")
+        # Slash upgrades are appended directly to the final word of the base card name.
+        words = re.sub(r"(?<=\S)/Assault Mode\b", " /Assault Mode", s).split(" ")
         if not 2 <= len(words) <= 20:
             return None  # a sentence, not a name
         best: tuple[bool, bool, int, str] | None = None
@@ -311,7 +312,10 @@ class Translator:
                     continue
                 # the upgrade words apart from the card's name: 【壁垒·巨大·防魔法】命运英雄 血魔-D
                 out = ("【" + "·".join(head) + "】" if head_known else " ".join(head) + " ") + zh if head else zh
-                out += " " + " ".join(tail) if tail else ""
+                if words[j:] == ["Synchron"] and tail_known:
+                    out += "".join(tail)
+                elif tail:
+                    out += "".join(part if part.startswith("/") else " " + part for part in tail)
                 # prefer matches whose surrounding words are all known upgrade words (e.g. "Decoy Trap Hole"
                 # -> 【诱饵】落穴, not card "Decoy" + unknown "Trap Hole"), then the longest card name
                 key = (head_known and tail_known, head_known, j - i)
