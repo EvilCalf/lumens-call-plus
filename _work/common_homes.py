@@ -4,8 +4,9 @@ their translation differs), or none (the text is only built at run time).
     python\python.exe _work\common_homes.py
 """
 import collections, json, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 from lumens_zh import dicts, tables
 

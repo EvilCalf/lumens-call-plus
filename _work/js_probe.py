@@ -3,8 +3,9 @@ r"""Patch one page script in memory with the current tables and show what a snip
     python\python.exe _work\js_probe.py <script name prefix> <snippet> [chars to show]
 """
 import re, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 import patch
 from lumens_zh import jspatch

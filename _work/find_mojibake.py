@@ -1,9 +1,8 @@
 """Find values that are UTF-8 Chinese read as GBK (mojibake), and try to recover them."""
 import json
-import sys
 from pathlib import Path
 
-ROOT = Path(r"D:\Games\lumens-call\zh-patch")
+ROOT = Path(__file__).resolve().parents[1]
 TR = ROOT / "translations"
 
 
@@ -37,8 +36,6 @@ for p in sorted(TR.rglob("*.json")):
         fixed = repair(zh)
         if fixed is not None:
             rows.append((str(p.relative_to(TR)), en, zh, fixed))
-        elif any(0xE000 <= ord(c) <= 0xF8FF for c in zh):
-            pass
 print("mojibake values:", len(rows))
 for r in rows[:40]:
     print(r[0], "|", r[2][:40], "->", r[3][:40])

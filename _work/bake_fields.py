@@ -5,8 +5,9 @@ tables read the way the game shows them. Only quoted names the dictionaries know
     python\python.exe _work\bake_fields.py [--dry]
 """
 import collections, json, re, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 from lumens_zh import dicts, tables
 from lumens_zh.paths import Game

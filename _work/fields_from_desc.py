@@ -7,8 +7,9 @@ r"""Series/field names as the Chinese card texts write them: for every card, the
 A name is taken when one Chinese name goes with it on most of its cards; card names pair with their MyCard name.
 """
 import collections, json, re, sqlite3, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 from lumens_zh.paths import Game
 from lumens_zh import dicts

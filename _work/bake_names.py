@@ -4,8 +4,9 @@ too: "Cyber Dragon Infinity" → 「电子龙·无限」), with the same CardNam
     python\python.exe _work\bake_names.py
 """
 import json, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 from lumens_zh import dicts, tables
 from lumens_zh.paths import Game

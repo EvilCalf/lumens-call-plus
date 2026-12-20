@@ -1,8 +1,9 @@
 """English left inside the Chinese translations: quoted runs (「X」 "X" “X”) and how each would resolve
 (fields.json / card database / names.json / nothing)."""
 import collections, json, re, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 from lumens_zh import dicts, tables
 from lumens_zh.paths import Game

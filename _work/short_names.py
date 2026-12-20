@@ -10,8 +10,9 @@ The table is a content table (cores, enemy_decks…) or ui / host / common.
 Columns: short name, proposed card, its Chinese name, other candidates, the English text.
 """
 import json, re, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 sys.path.insert(0, ROOT + r"\_work")
 from lumens_zh import dicts, tables

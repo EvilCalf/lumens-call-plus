@@ -5,8 +5,9 @@ Chinese. A record to align names by hand (new texts included); the patch does no
     python\python.exe _work\name_index.py
 """
 import collections, json, re, sys, time
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 sys.path.insert(0, ROOT + r"\_work")
 from lumens_zh import dicts, tables

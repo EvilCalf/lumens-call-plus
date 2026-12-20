@@ -8,8 +8,9 @@ r"""Clean up translations/common.json against the tables:
     python\python.exe _work\clean_common.py [--dry]
 """
 import json, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 from lumens_zh import dicts, tables
 

@@ -4,8 +4,9 @@ r"""Series/archetype names from fields.json left unquoted in the content transla
     python\python.exe _work\bake_series.py [--dry]
 """
 import collections, json, re, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 from lumens_zh import dicts, tables
 

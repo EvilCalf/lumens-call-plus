@@ -10,8 +10,9 @@ Pass 1 replaces a full English card name the translation kept. Pass 2 (ALIASES) 
 renderings found in review with the game's name; only in entries whose English names that card.
 """
 import json, re, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 sys.path.insert(0, ROOT + r"\_work")
 from lumens_zh import dicts, tables

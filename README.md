@@ -121,7 +121,7 @@ lumens-call-plus/
 │  ├─ check_js.mjs        界面脚本语法检查
 │  └─ node.exe            给 check_js.mjs 用的 Node.js
 ├─ translations/          翻译表（见下）
-└─ _work/                 临时文件（批量翻译的批次等），可删
+└─ _work/                 译表维护脚本、生成报告、批次和联赛数据（不要整目录删除）
 ```
 
 ### 翻译表 `translations/`
@@ -170,6 +170,15 @@ python\python.exe tools\batches.py merge                 把 _work/batches/*.out
 
 每批是 JSON 数组；译者产出 `<批名>_a.out.json`、`_b.out.json` …（`{"英文": "中文"}`，每个文件 < 6KB）。
 用 AI 翻译时：让它先读 `GLOSSARY.md`，卡名保留英文（补丁会自动换成「中文卡名」），用 PowerShell `[IO.File]::WriteAllText(..., UTF8Encoding($false))` 写文件，写完跑 `check`。
+
+### 译名与界面维护
+
+在仓库根目录用 `.\python\python.exe -B -X utf8 _work/<脚本>` 运行。会写回译表的命令请先查看报告或预览，再检查 Git 差异。
+
+- 系列名：`fields_from_desc.py` 按卡号对照英文卡文和 MyCard 中文卡文生成候选，`--write` 才回写；`align_names.py --report` 审查卡名和系列名，加 `--partial` 再检查上下文可唯一确定的英文简称。`name_index.py` 生成完整对照。
+- 批量回写：如需在翻译表里固化补丁原本会自动完成的替换，依次运行 `bake_fields.py`、`bake_game_cards.py`、`bake_names.py`、`bake_series.py`。首尾两个脚本可加 `--dry`。`short_names.py <表名>` 生成简称候选，审阅 TSV 后用 `--apply <表名>` 写回。
+- 诊断：`check_misses.py` 用当前译表重放漏译日志；`find_mojibake.py` 报告疑似 GBK 误解码；`scan_quoted_en.py` 检查引号中的英文；`probe_names.py <英文名>` 查询卡名（`--text` 按卡文查询）。`host_strings.py <文件.py>` 可检查主机源码字符串。
+- 界面与通用表：`js_probe.py <脚本名前缀> <片段>` 只在内存中试替换；`js_check.py` 把待检查脚本生成到 `_work/_jscheck`，可作为下方 `check_js.mjs` 的输入。`common_homes.py` 检查 `common.json` 和其他译表的重复项，`clean_common.py --dry` 预览搬回所属译表的条目。
 
 ## 检查清单
 

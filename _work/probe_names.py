@@ -1,8 +1,9 @@
 """Print the card names the game shows (card database + names.json) for English names containing any argument.
 With --text: cards whose English text contains the argument, with their Chinese name and text."""
 import io, sqlite3, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 from lumens_zh import dicts
 from lumens_zh.paths import Game

@@ -3,8 +3,9 @@ r"""Quoted English texts in the given host source files that the current tables 
     python\python.exe _work\host_strings.py <file.py> ...
 """
 import re, sys
+from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 import patch
 from lumens_zh import zh_hook

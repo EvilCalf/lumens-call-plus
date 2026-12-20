@@ -7,7 +7,7 @@ syntax check (the game's files are not touched):
 import shutil, sys
 from pathlib import Path
 
-ROOT = r"d:\Games\lumens-call\zh-patch"
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 import patch
 from lumens_zh import jspatch
