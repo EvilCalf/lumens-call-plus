@@ -116,7 +116,7 @@ def opening(opts,scores,db):
         for i,o in opts.items():
             if o.details.get('code') in active:
                 scores[i]+=600 if o.kind=='activate' else -1200
-            if o.kind=='to_end':
+            if o.kind=='end_turn':
                 scores[i]-=600
 
 def paired(outputs, log):
@@ -140,5 +140,5 @@ def paired(outputs, log):
             x, y = evaluate(a), evaluate(b)
             if not a.winner:
                 object.__setattr__(a, '_sample_adjust', (y-x)/2)
-            log.info('AI V6.3: line=%d samples=%.0f/%.0f score=%.0f', r.rollout,x,y,evaluate(a))
+            log.info('AI V6.4: line=%d samples=%.0f/%.0f score=%.0f', r.rollout,x,y,evaluate(a))
             yield o

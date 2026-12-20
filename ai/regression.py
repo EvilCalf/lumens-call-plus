@@ -215,10 +215,20 @@ assert all(s._forecast == 900 and s._tactics == 1150 for s in states)
 
 def spell(kind):
     return NS(kind=kind,details={'code':73628505,'card_type':'spell'})
-opts = {0:spell('activate'),1:spell('sset'),2:NS(kind='to_end',details={})}
+opts = {0:spell('activate'),1:spell('sset'),2:NS(kind='end_turn',details={})}
 scores = dict.fromkeys(opts,0)
 m.opening(opts,scores,lua_index)
 assert scores[0] > 0 > scores[2] > scores[1]
+trap = NS(id='o0',kind='sset',details={'code':56120475,'card_type':'trap'})
+end = NS(id='o1',kind='end_turn',details={})
+idle = NS(kind='idle',turn=1,view={'viewer':'ai','sides':[]}, options=[trap,end])
+scores = {0:0,1:1}
+m._conserve(agent,idle,[('o0',),('o1',)],scores,set(),[])
+assert scores[1] < scores[0]
+idle.turn=3
+scores = {0:0,1:1}
+m._conserve(agent,idle,[('o0',),('o1',)],scores,set(),[])
+assert scores[1] == 1
 enemy = dict(team=0, monsters=[None]*5, spell_traps=[None]*5)
 window = NS(turn=1,view=dict(viewer='ai',sides=[enemy]))
 effect = NS(label='Lusterrex: Negate effect',details={'code':57450198})
@@ -326,8 +336,11 @@ for i, action in enumerate(('Normal Summon', 'Set')):
     plans.append(m.replace(t, first_ids=plan, candidate=-1, rollout=i))
 
 
+probes = []
 async def run_jobs(self, jobs, budget):
-    assert len(jobs) == 16
+    if not probes:
+        assert len(jobs) == 16
+    probes.append([t.opponent for t in jobs])
     return [w.rollout(job) for job in jobs]
 
 
@@ -339,6 +352,24 @@ except StopIteration as completed:
     attack, defense = [o.result.state for o in completed.value]
 finally:
     m._base_run = original_run
+print('Reply branches',probes[1:])
+assert any(s.count('/')==2 for batch in probes[1:] for s in batch)
+assert len({s for batch in probes[1:] for s in batch if s.count('/')==1})>=2
+
+# Deadline expiry must not start a new Python or Rust job, even for verification.
+try:
+    m._hybrid(NS(native=True, _mode='build', _deadline=0),plans,m.SearchBudget()).send(None)
+except StopIteration as expired:
+    assert expired.value == []
+else:
+    raise AssertionError('expired decision started a job')
+
+# A stronger multi-step line can fork at its second decision without changing the first.
+prefix=NS(option_ids=['o0'], offered=['Normal Summon A','End the turn'])
+fork=NS(option_ids=['o1'],offered=['Activate B','Set C'])
+sample=NS(ours=[prefix,fork], result=NS(playout=True,candidate=-1,state=attack,error=None))
+alt,=m._refine([plans[0]],[sample])
+assert alt.first_ids[0]==m._line(sample)[0] and alt.first_ids[1][0]==('o0',)
 print('Union attack vs set', m.evaluate(attack), m.evaluate(defense))
 assert attack._exposure > defense._exposure == 0
 assert m.evaluate(defense) > m.evaluate(attack)

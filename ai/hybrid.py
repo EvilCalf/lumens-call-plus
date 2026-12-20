@@ -62,6 +62,9 @@ _orders = {
 
 def _init_v5(self, worker, task, *args, **kwargs):
     mode, _, policy = task.opponent.partition(':')
+    mode,*path=mode.split('/')
+    self._path=list(map(int,path))
+    self._widths=[]
     if policy:
         task = replace(task, opponent=policy)
     self._trial = int(task.candidate == -2) if task.playout and policy else task.rollout
@@ -83,6 +86,10 @@ def _init_v5(self, worker, task, *args, **kwargs):
 def _reply(self, decision):
     p = decision.prompt
     _measure(self, p, 1-self.team)
+    if self.turn_team!=self.team and p.kind=='idle' and len(self._widths)<2:
+        move=_counter_move(self,p)
+        if move is not None:
+            return move
     order = self._v5_order
     if self._break and self.turn_team != self.team:
         if p.kind == 'select_card' and p.min == p.max == 1:
@@ -144,11 +151,129 @@ def _robust(outputs):
         else:
             chosen.append((done or good or group)[0])
     pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
-    logger.info("AI V6.3: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
+    logger.info("AI V6.4: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
                 len(outputs), len(groups), compared, changed,
                 sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure),
                 next((o.result.state._mode for o in chosen if hasattr(o.result.state, '_mode')), '-'))
     return chosen
+
+
+def _plan_key(t):
+    return t.playout,t.candidate,t.rollout
+
+
+def _counter_move(self,p):
+    # Count different legal starters, not repeated copies in hand.
+    moves={}
+    for o in p.options:
+        if o.kind in ('activate','summon','spsummon') and o.card and o.card.code:
+            moves.setdefault((o.kind,o.card.code,o.card.location),o.index)
+    i=len(self._widths)
+    self._widths.append(len(moves))
+    if i<len(self._path) and self._path[i]<len(moves):
+        return list(moves.values())[self._path[i]]
+
+
+def _complete(o):
+    r=o.result
+    return not r.error and r.state and (r.state.winner or r.state.horizon_reached)
+
+
+def _branches(review,results):
+    # Select the best few candidates by their weakest completed result.
+    pool={_plan_key(t):t for t in review if not t.forced and t.horizon=='next_turn'}
+    worst={}
+    for o in results:
+        k=_plan_key(o.result)
+        if k in pool and _complete(o) and not o.result.state.winner:
+            if k not in worst or evaluate(o.result.state)<evaluate(worst[k].result.state):
+                worst[k]=o
+    seen=set()
+    for k in sorted(worst,key=lambda k:evaluate(worst[k].result.state),reverse=True):
+        t,o=pool[k],worst[k]
+        widths=getattr(o.result.state,'_widths',())
+        if not widths or not widths[0] or not o.ours and t.playout:
+            continue
+        identity=(t.playout,t.rollout if t.playout else t.candidate)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if t.playout:
+            t=replace(t,first_ids=_line(o))
+        yield t,widths[0]
+        if len(seen)>=4:
+            break
+
+
+def _line(o):
+    return tuple((tuple(s.option_ids),tuple(s.offered)) for s in o.ours)
+
+
+def _refine(spare,results):
+    # Keep strong prefixes and try a different legal continuation at a fork.
+    seen=set()
+    ranked=[o for o in results if o.result.playout and o.result.candidate!=-2 and _complete(o)]
+    for o in sorted(ranked,key=lambda o:evaluate(o.result.state),reverse=True):
+        line=_line(o)
+        if len(line)<2 or line[0] in seen:
+            continue
+        for j,(ids,labels) in enumerate(line[1:7],1):
+            if len(ids)!=1 or len(labels)<2:
+                continue
+            alt=next((('o'+str(i),) for i,label in enumerate(labels)
+                      if 'o'+str(i)!=ids[0] and label.startswith(('Activate ','Normal Summon ','Special Summon '))),None)
+            if alt:
+                seen.add(line[0])
+                yield replace(spare.pop(),first_ids=line[:j]+((alt,labels),))
+                break
+        if not spare:
+            break
+
+
+async def _extend(self,review,spare,results,mode,run):
+    if spare:
+        variants=list(_refine(spare,results))
+        self._forks=len(variants)
+        variants+=spare
+        review.extend(variants)
+        batch=[replace(t,opponent=mode+':passive',candidate=c)
+               for t in variants for c in (t.candidate,-2)]
+        results.extend(await run(batch))
+    candidates=list(_branches(review,results))
+    # Reply search: branch at the opponent's first main-phase choice, then
+    # extend the most damaging opening for each surviving plan.
+    parents=[(t,(),width) for t,width in candidates]
+    counts=[]
+    for depth in (1,2):
+        tasks={}
+        for i in range(3):
+            for t,path,width in parents:
+                if i<width:
+                    route=path+(i,)
+                    tasks[_plan_key(t),route]=replace(t,opponent=mode+''.join('/'+str(n) for n in route)+':passive')
+        # Separate batches keep the result-to-route mapping unambiguous
+        # even if the worker pool returns partial results out of order.
+        best={}
+        count=0
+        for i in range(3):
+            batch={k:(path,t) for (k,path),t in tasks.items() if path[-1]==i}
+            if not batch:
+                continue
+            for o in await run([t for _,t in batch.values()]):
+                k=_plan_key(o.result)
+                if k not in batch or not _complete(o):
+                    continue
+                path,t=batch[k]
+                count+=1
+                results.append(o)
+                widths=getattr(o.result.state,'_widths',())
+                value=evaluate(o.result.state)
+                if len(widths)>depth and (k not in best or value<best[k][0]):
+                    best[k]=(value,t,path,widths[depth])
+        counts.append(count)
+        parents=[x[1:] for x in best.values()]
+    self._replies=counts
+    logger.info('AI V6.4: forks=%d replies=%s',getattr(self,'_forks',0),counts)
 
 
 async def _hybrid(self, tasks, budget):
@@ -156,8 +281,12 @@ async def _hybrid(self, tasks, budget):
     explore = [t for t in tasks if t.playout and not t.forced]
     review = [t for t in tasks if not t.playout or t.forced]
     started = time.monotonic()
+    deadline=min(started+budget.time_cap_s,getattr(self,'_deadline',float('inf')))
+    if deadline<=started:
+        return []
+    spare=[]
     if explore and self.native:
-        limit = budget.model_copy(update=dict(time_cap_s=budget.time_cap_s * 0.35))
+        limit = budget.model_copy(update=dict(time_cap_s=(deadline-started)*.30))
         outputs = await self._run_native(explore, limit)
         valid = [o for o in outputs or () if o.result.state and o.ours and not o.result.error]
         valid.sort(key=lambda o: _rank(o, mode), reverse=True)
@@ -178,26 +307,41 @@ async def _hybrid(self, tasks, budget):
             picks.append(task)
             if len(picks) == 8:
                 break
-        review.extend((picks + deferred)[:8])
+        shortlist=(picks + deferred)[:8]
+        review.extend(shortlist)
+        used={t.rollout for t in shortlist}
+        spare=[t for t in explore if t.rollout not in used][:2] if seen else []
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V6.3: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
+        logger.info("AI V6.4: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
     else:
-        review.extend(explore[:24])
-    remaining = budget.time_cap_s - (time.monotonic() - started)
+        picks=explore[:24]
+        if len(picks)>=6 and not any(t.first_ids for t in picks):
+            spare=picks[-2:]
+            picks=picks[:-2]
+        review.extend(picks)
+    remaining = deadline-time.monotonic()
     if remaining <= 0:
         return None
     # Baselines first so a deadline cannot starve later candidates.
     jobs = review + [replace(t, opponent=style) for style in _orders for t in review
                      if not t.forced and t.opponent == 'passive' and t.horizon == 'next_turn']
     if explore:
-        jobs += [replace(t, candidate=-2) for t in jobs if t.playout and not t.forced]
+        jobs = [j for t in jobs for j in ((t,replace(t,candidate=-2)) if t.playout and not t.forced else (t,))]
     jobs = [replace(t, opponent=mode + ':' + t.opponent) for t in jobs]
     native = self.native
     self.native = False
     try:
-        results = await _base_run(self, jobs, budget.model_copy(update=dict(time_cap_s=remaining)))
-        if not results or len(jobs) == len(review):
+        async def run(batch,until=deadline):
+            left=until-time.monotonic()
+            if left<.08 or not batch:
+                return []
+            return list(await _base_run(self,batch,budget.model_copy(update=dict(time_cap_s=left))) or ())
+        expand=budget.time_cap_s>1 and not any(t.forced for t in review)
+        results=await run(jobs,deadline-(remaining*.32 if expand else 0))
+        if expand and results:
+            await _extend(self,review,spare,results,mode,run)
+        if not results or not expand and not explore and len(jobs)==len(review):
             return results
         selected = _robust(results)
         return list(paired(selected, logger)) if explore else selected
@@ -205,6 +349,15 @@ async def _hybrid(self, tasks, budget):
         self.native = native
 
 
+from ygo_ai.search.agent import SearchAgent
+_decide=SearchAgent.decide
+async def _timed(self,request):
+    if isinstance(self.simulator,ReplaySimulator):
+        self.simulator._deadline=time.monotonic()+9.35
+        self.simulator._forks=0
+        self.simulator._replies=[]
+    return await _decide(self,request)
+SearchAgent.decide=_timed
 _Rollout.__init__ = _init_v5
 _Rollout._their_choice = _reply
 _Rollout._pick = _guided_pick
@@ -254,6 +407,7 @@ def _zone_state(self):
         pressure = _mobility(self._freedom[1-self.team])
         own = _mobility(self._freedom[self.team]) if hasattr(self, '_checkpoint') else 0
         object.__setattr__(state, '_pressure', pressure)
+        object.__setattr__(state,'_widths',tuple(self._widths))
         object.__setattr__(state, '_mode', self._mode)
         object.__setattr__(state, '_tactics', edge + own - pressure * PROFILES[self._mode][7]+getattr(self,'_ready',0))
     return state
@@ -289,6 +443,12 @@ def _conserve(self, request, options, scores, wins, results):
     passed = scores[skip] if skip is not None else None
     if request.kind=='idle' and request.turn==1:
         opening(singles,scores,lua_index)
+        # An unused trap in hand cannot answer the opponent this turn.
+        sets={o.details.get('code') for o in singles.values() if o.kind in ('set','sset')
+              and o.details.get('card_type')=='trap' and o.id not in duplicates}
+        for i,o in singles.items():
+            if o.kind in ('end_turn','to_end'):
+                scores[i]-=min(3,len(sets))*180
     for i, o in singles.items():
         if o.id in duplicates:
             # Discourage deploying the redundant copy now, even if another
@@ -300,7 +460,7 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V6.3: redundant backrow %s', o.label)
+            logger.info('AI V6.4: redundant backrow %s', o.label)
         elif o.kind=='activate' and self_hit(request,o,_team):
             scores[i]-=2500
         elif passed is not None and o.kind == 'activate':
@@ -309,7 +469,7 @@ def _conserve(self, request, options, scores, wins, results):
             elif (bias:=response_value(request,o,_team)):
                 bias=response_delta(results,i,skip,bias)
                 scores[i]+=bias
-                logger.info('AI V6.3: response %s %+d gap=%.0f',o.label,bias,scores[i]-passed)
+                logger.info('AI V6.4: response %s %+d gap=%.0f',o.label,bias,scores[i]-passed)
             elif spends_card(o, request.view) and scores[i] >= passed:
                 scores[i] -= 80 if 'negate' in (o.details.get('text') or '').lower() else 2
 

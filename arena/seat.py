@@ -55,10 +55,10 @@ if plus:
 # Preserve ordinary scoring and search, without starting the host's worker pool.
 worker, simulation = m._Worker(), m._Worker()
 async def local_run(self, tasks, budget):
-    end = time.monotonic() + budget.time_cap_s
+    end = min(time.monotonic() + budget.time_cap_s, self._deadline)
     answers = []
     for task in tasks:
-        if answers and time.monotonic() >= end:
+        if time.monotonic() >= end:
             break
         answers.append(simulation.rollout(task))
     return answers
@@ -120,11 +120,13 @@ class Match(m._Rollout):
         sim.observe(request.request_id, tuple(self.responses), m.response_encoder(self.builder, self.built, None))
         agent.scores = []
         before = time.monotonic()
+        sim._deadline = before + 9.35
         answer = m.run_now(agent.decide(request))
         names = {o.id:o.label for o in request.options}
         def label(ids):
             return ' + '.join(names.get(i,i) for i in ids)
         self.action = dict(label=label(answer.option_ids) or str(answer.value or request.kind),
+                           forks=getattr(sim,'_forks',0), replies=getattr(sim,'_replies',[]),
                            scores=[[label(ids), score] for ids,score in agent.scores],
                            ms=round((time.monotonic()-before)*1000))
         return list(answer.option_ids), answer.value
@@ -158,7 +160,7 @@ try:
     sim = m.ReplaySimulator(config=duel,setup=setup,seat=task.seat,policy=task.policy,
                             pool=m.InlinePool(),native=False)
     budget = dict(fast=m.SearchBudget(playouts=0,rollouts_per_candidate=1,time_cap_s=1),
-                  normal=m.SearchBudget(playouts=6,rollouts_per_candidate=2,time_cap_s=3),
+                  normal=m.SearchBudget(playouts=6,rollouts_per_candidate=2,time_cap_s=7,line_cap_s=9),
                   full=None)[config['speed']]
     agent = Player(match.bot,budget=budget)
     agent.attach_simulator(sim)

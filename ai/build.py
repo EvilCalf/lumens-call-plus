@@ -23,7 +23,7 @@ def patch(key, source):
     original = marshal.loads(zlib.decompress(image[pos:pos+size]))
     # Reclaim the module docstring so the archive offsets stay valid.
     original = original.replace(co_consts=("",) + original.co_consts[1:])
-    if key in ("ygo_host.duel.simulator", "ygo_ai.search.evaluate", "ygo_ai.search.simulator","ygo_host.duel.sim_opponent"):
+    if key != "ygo_engine.hidden":
         original = compact(original)
     wrapper = compile('exec("ORIGINAL")\n' + source, original.co_filename, "exec")
     wrapper = wrapper.replace(co_consts=tuple(
@@ -37,7 +37,7 @@ def patch(key, source):
 
 patch('ygo_ai.search.simulator', '''for preset in TIER_BUDGETS.values():
     preset.update(max_candidates=10, rollouts_per_candidate=2, playouts=128,
-                  time_cap_s=5.0, line_cap_s=12.0)
+                  time_cap_s=8.5, line_cap_s=9.3)
 del preset
 exec("""from functools import lru_cache
 import os,sys,json,zlib,logging
@@ -52,10 +52,10 @@ def lua_index():
         if not isinstance(threats,dict) or not db or any(len(r)!=17 for rows in db.values() for r in rows):
             raise ValueError
         lua_index.threats = threats
-        log.info('AI V6.3: Lua index %d cards',len(db))
+        log.info('AI V6.4: Lua index %d cards',len(db))
         return db
     except (OSError, ValueError, TypeError, zlib.error, AttributeError, IndexError):
-        log.warning('AI V6.3: no Lua index, using text')
+        log.warning('AI V6.4: no Lua index, using text')
         lua_index.threats = {}
         return {}
 
@@ -141,6 +141,12 @@ with open("hybrid.py", encoding="utf8") as stream:
     # The wrapper stores this source verbatim inside a fixed-size archive slot.
     source = "".join(line for line in stream if line.strip() and not line.lstrip().startswith("#"))
 compile(source, "hybrid.py", "exec")
+# Store the planner in the native adapter's unused archive space. Execute it
+# in the replay simulator namespace so both search paths use the same code.
+start_plan = source.index("def _plan_key(")
+end_plan = source.index("_Rollout.__init__ =")
+patch("ygo_host.duel.native_sim", "PLANNER=" + repr(source[start_plan:end_plan]))
+source = source[:start_plan] + "exec(native_sim.PLANNER)\n" + source[end_plan:]
 patch("ygo_host.duel.simulator", "exec(" + repr(source) + ")")
 
 with open("strong.tmp", "xb") as stream:

@@ -89,7 +89,7 @@ class Arena:
             self.games = []
             self.match = dict(lp=lp,teams=[
                 [self.names.get(self.decks[x]['name'],self.decks[x]['name']) if isinstance(x,str) else 'YDK 自选卡组',
-                 'V6.3 强化 AI' if v=='plus' else '原版 CPU'] for x,v in zip(body['decks'],versions)])
+                 'V6.4 强化 AI' if v=='plus' else '原版 CPU'] for x,v in zip(body['decks'],versions)])
             self.id += 1
             self.cancel = False
             self.running = True
