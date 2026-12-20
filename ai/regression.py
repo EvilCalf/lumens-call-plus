@@ -15,7 +15,7 @@ w=m._Worker()
 db = lua_index()
 assert m._catalog() is not None
 saved = db.pop('84815190')
-assert m._traits(84815190) == m._fallback(84815190)
+assert m._traits(84815190) == (0,)*10
 db['84815190'] = saved
 for code in (39890958, 23265594):
     assert str(code) in db
@@ -37,7 +37,7 @@ assert m._traits(48626373, m.Location.MZONE, 3)[0] == 825
 assert m._traits(48626373, m.Location.MZONE, 0)[8]
 assert m._traits(14558127, m.Location.HAND)[0] > 0
 assert m._traits(14558127, m.Location.MZONE)[0] == 0
-assert m._traits(46986414) == m._fallback(46986414)
+assert m._traits(46986414) == (0,)*10
 
 def game(player,enemy,key,lp=8000,first=1):
     a=TeamConfig(duelists=(DeckList(main=(46986414,)*18+tuple(player)),),starting_lp=lp)
@@ -59,6 +59,19 @@ for i in range(22):
 o=w.rollout(t)
 print(o.result.line,o.result.state.winner)
 assert o.result.state.winner=='us'
+nonlethal=m.replace(game([], [89631139,20932152,89631139], 'nonlethal',8000,0),prefix=t.prefix)
+out=w.rollout(nonlethal)
+assert not out.result.error and out.result.state.theirs.lp==7300
+step=out.ours[0]
+menu=out.result.state._menus[0]
+import pickle
+assert pickle.loads(pickle.dumps(out)).result.state._menus[0]==menu
+strict=((tuple(step.option_ids),('unrelated display text',),menu),)
+rerun=w.rollout(m.replace(nonlethal,first_ids=strict))
+assert not rerun.result.error and rerun.ours[0].option_ids==step.option_ids
+wrong=(*menu[:-1], tuple((i,k,d+1,v,p,c) for i,k,d,v,p,c in menu[-1]))
+rerun=w.rollout(m.replace(nonlethal,first_ids=((*strict[0][:2],wrong),)))
+assert rerun.result.error=='structured route mismatch'
 from types import SimpleNamespace as NS
 d=NS(attack=700,defense=1400)
 op=m.PublicOpponent(0,lambda team,loc:[d] if team==0 else [])
@@ -231,13 +244,14 @@ m._conserve(agent,idle,[('o0',),('o1',)],scores,set(),[])
 assert scores[1] == 1
 enemy = dict(team=0, monsters=[None]*5, spell_traps=[None]*5)
 window = NS(turn=1,view=dict(viewer='ai',sides=[enemy]))
-effect = NS(label='Lusterrex: Negate effect',details={'code':57450198})
-assert m.self_hit(window,effect,m._team)
-effect.label='Lusterrex: Attach'
-assert not m.self_hit(window,effect,m._team)
-effect.label='Lusterrex: Negate effect'
+effect = NS(index=7,kind='activate',description=57450198<<20,card=NS(code=57450198))
+prompt=NS(options=[effect])
+assert m._self_hit(window,prompt)=={'o7'}
+effect.description+=1
+assert not m._self_hit(window,prompt)
+effect.description-=1
 enemy['monsters'][0]={'uid':'other'}
-assert not m.self_hit(window,effect,m._team)
+assert not m._self_hit(window,prompt)
 c=NS(type=131074,code=69540484,alias=0,status=0,position=5)
 d=NS(type=131074,code=2000000514,alias=69540484,status=0,position=5)
 assert [m._space_cost([c,d],set(range(2,i+2))) for i in range(4)] == [530,680,980,1630]
@@ -339,7 +353,7 @@ for i, action in enumerate(('Normal Summon', 'Set')):
 probes = []
 async def run_jobs(self, jobs, budget):
     if not probes:
-        assert len(jobs) == 16
+        assert len(jobs) == 2 and all(t.candidate != -2 for t in jobs)
     probes.append([t.opponent for t in jobs])
     return [w.rollout(job) for job in jobs]
 
@@ -356,6 +370,22 @@ print('Reply branches',probes[1:])
 assert any(s.count('/')==2 for batch in probes[1:] for s in batch)
 assert len({s for batch in probes[1:] for s in batch if s.count('/')==1})>=2
 
+# A timed-out later batch must not discard the earlier completed candidates.
+chunks=[]
+async def partial(self,jobs,budget):
+    chunks.append(len(jobs))
+    return list(jobs) if len(chunks)==1 else []
+
+m._base_run=partial
+try:
+    tasks=[m.replace(t,playout=False,first_ids=(),candidate=i,horizon='end_of_turn') for i in range(10)]
+    try:
+        m._hybrid(NS(native=False),tasks,m.SearchBudget(time_cap_s=1)).send(None)
+    except StopIteration as completed:
+        assert chunks==[8,2] and [j.candidate for j in completed.value]==list(range(8))
+finally:
+    m._base_run=original_run
+
 # Deadline expiry must not start a new Python or Rust job, even for verification.
 try:
     m._hybrid(NS(native=True, _mode='build', _deadline=0),plans,m.SearchBudget()).send(None)
@@ -365,11 +395,92 @@ else:
     raise AssertionError('expired decision started a job')
 
 # A stronger multi-step line can fork at its second decision without changing the first.
-prefix=NS(option_ids=['o0'], offered=['Normal Summon A','End the turn'])
-fork=NS(option_ids=['o1'],offered=['Activate B','Set C'])
+prefix=NS(option_ids=['o8'], offered=['召唤','结束'])
+fork=NS(option_ids=['o7'],offered=['任意翻译','盖放'])
+menus=(('idle',1,'main1',(('o8','summon',0,0,0,None),)),
+       ('idle',1,'main1',(('o4','activate',0,0,0,None),('o7','sset',0,0,0,None))))
+object.__setattr__(attack,'_menus',menus)
 sample=NS(ours=[prefix,fork], result=NS(playout=True,candidate=-1,state=attack,error=None))
 alt,=m._refine([plans[0]],[sample])
-assert alt.first_ids[0]==m._line(sample)[0] and alt.first_ids[1][0]==('o0',)
+assert alt.first_ids[0][:2]==m._line(sample)[0] and alt.first_ids[1][0]==('o4',)
+sample.ours.append(NS(option_ids=['o3'],offered=['发动','进入战斗']))
+object.__setattr__(attack,'_menus',menus+(('idle',1,'main1',(
+    ('o3','activate',0,0,0,(40110009,1,m.Location.GRAVE,0,0)),
+    ('o9','to_battle',0,0,0,None))),))
+alt,=m._refine([plans[0]],[sample])
+assert len(alt.first_ids)==3 and alt.first_ids[2][0]==('o9',)
+
+# Extra counterexamples are meaningful, but cannot rank an untested peer.
+def result(candidate, score, scenario):
+    from copy import copy
+    state=copy(attack)
+    object.__setattr__(state,'_scenario',scenario)
+    object.__setattr__(state,'_sample_adjust',score)
+    return NS(result=NS(playout=False,candidate=candidate,rollout=0,state=state,error=None))
+
+same=('passive',())
+counter=('break',())
+a,b=result(0,100,same),result(1,0,same)
+bad=result(0,-1000,counter)
+assert m._robust([a,b,bad])==[a,b]
+assert m._robust([bad,b,a])==[a,b]
+also_bad=result(1,-200,counter)
+assert m._robust([a,also_bad,b,bad])==[bad,also_bad]
+
+# On an empty field, prioritize a complete handoff comparison without adding
+# jobs or treating an unfinished or differently sampled branch as survival.
+handoff = NS(kind='idle', view={'viewer':'ai','sides':[{'team':1,'monsters':[None]}]},
+             options=[NS(id=i,kind=k) for i,k in
+                      [('o4','end_turn'),('o7','summon'),('o8','sset')]])
+opts = m._handoff_options(handoff)
+assert opts=={'o4':True,'o7':False}
+root = m.replace(t,playout=False,horizon='next_turn',rollout=0)
+passing,body,other = [m.replace(root,first_ids=(i,)) for i in ('o4','o7','o8')]
+assert m._handoff_first([other,passing,body],opts)==[passing,body,other]
+assert m._handoff_first([other,passing],opts)==[other,passing]
+assert m._handoff_first([other,passing,m.replace(body,rollout=1)],opts)==[
+    other,passing,m.replace(body,rollout=1)]
+
+def check_handoff(pass_winner, body_winner=None, complete=True, scenario=same):
+    base={0:382.5,1:110.5}
+    states=[NS(winner=pass_winner,horizon_reached=True,_scenario=same),
+            NS(winner=body_winner,horizon_reached=complete,_scenario=scenario)]
+    m._handoff_score(opts,{0:'o4',1:'o7'},base,[
+        NS(candidate=i,rollout=0,error=None,state=s) for i,s in enumerate(states)])
+    return base[0]
+
+assert check_handoff('them')==108.5
+assert check_handoff(None)==382.5  # Safe passes still use the ordinary score.
+assert check_handoff(None,'them')==382.5
+assert check_handoff('them','them')==382.5
+assert check_handoff('them',complete=False)==382.5
+assert check_handoff('them',scenario=counter)==382.5
+handoff.view['sides'][0]['monsters']=[{'uid':'on-field'}]
+assert not m._handoff_options(handoff)
+
+# Real engine: a first-turn set survives ordinary combat that kills a pass.
+duel=m.replace(game([14558127]*5,[88240808]*5,'handoff-combat',600,0),
+               seat='p1',playout=False,opponent='build:passive')
+for _ in range(22):
+    prompt=w.snapshot(duel).pending.prompt
+    if prompt.player==0 and prompt.kind=='idle':
+        break
+    option=next(o for o in prompt.options if o.kind=='pass')
+    duel=m.replace(duel,prefix=duel.prefix+(prompt.encode(option.index),),key=duel.key+'x')
+assert prompt.player==0 and prompt.kind=='idle'
+outputs=[]
+for i,kind in enumerate(('to_end','mset')):
+    option=next((o for o in prompt.options if o.kind==kind),None)
+    assert option,[(o.kind,o.card.code if o.card else None) for o in prompt.options]
+    out=w.rollout(m.replace(duel,candidate=i,first=prompt.encode(option.index),
+                            first_ids=(m.option_id(option.index),)))
+    assert not out.result.error, (kind,out.result.error,out.result.line)
+    outputs.append(out.result)
+assert outputs[0].state.winner=='them'
+assert outputs[1].state.winner is None and outputs[1].state.horizon_reached
+new_scores={0:50,1:10}
+m._handoff_score(opts,{0:'o4',1:'o7'},new_scores,outputs)
+assert new_scores=={0:8,1:10}
 print('Union attack vs set', m.evaluate(attack), m.evaluate(defense))
 assert attack._exposure > defense._exposure == 0
 assert m.evaluate(defense) > m.evaluate(attack)

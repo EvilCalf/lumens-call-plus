@@ -25,7 +25,7 @@
 <label>局数 · 交替先手<input id="count" type="number" min="1" max="100" value="1"></label>
 </div>
 <button class="gold" id="start">开始对战</button><div id="error" role="alert"></div>
-<p>首局 A 先手。两边均使用独立 Python 搜索，快速模式只比较候选，不额外探索组合路线。播放暂停时，模拟仍在继续。</p>
+<p>首局 A 先手。候选串行回放，快速模式不额外探索组合路线。暂停播放不暂停模拟。</p>
 </div>
 <div id="review" hidden>
 <div class="match"><select id="games" aria-label="选择对局"></select><button id="stop">停止模拟</button></div>

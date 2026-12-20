@@ -1,4 +1,4 @@
-# Run in a fresh pwsh process. Requires the installed 0.2.2075 portable data and AI backup.
+# Run in a fresh PowerShell process. Requires the 0.2.2075 portable data and AI backup.
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 $testDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
@@ -45,6 +45,10 @@ class Loader:
 import _struct
 sys.modules['struct']=_struct
 sys.meta_path.insert(0,Loader())
+import hashlib
+modules=('ygo_ai.search.simulator','ygo_ai.search.evaluate','ygo_engine.hidden',
+         'ygo_host.duel.sim_opponent','ygo_host.duel.native_sim','ygo_host.duel.simulator')
+print('AI fingerprint:',hashlib.sha256(b''.join(im[s+o:s+o+n] for _,o,n in map(entries.get,modules))).hexdigest(),flush=True)
 import ygo_host.duel.simulator as m
 from ygo_ai.search.simulator import lua_index
 sys._MEIPASS=internal+'/missing-test-index'
@@ -56,7 +60,7 @@ sys._MEIPASS=internal
 print(m.RolloutTask,m._Rollout)
 exec(open('ai/regression.py',encoding='utf8').read())
 sys.stdout.flush()
-'@.Replace('INDEX_HEX',[Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes($testDir.FullName))))
+'@.Replace('INDEX_HEX',([BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($testDir.FullName))).Replace('-','')))
 if ($status -ne 0) { throw 'AI regression failed' }
 } finally {
     Remove-Item -LiteralPath (Join-Path $testDir.FullName 'lumens-plus-effects-v6.json.z') -ErrorAction SilentlyContinue

@@ -1,7 +1,8 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
 from dataclasses import replace
 from ygo_ai.search.simulator import lua_traits, response_value, response_delta, confirm, lua_index
-from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, classify, paired, opening
+from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, paired, opening
+from ygo_host.duel.prompts import option_id
 
 _base_pick = _Rollout._pick
 _base_init = _Rollout.__init__
@@ -12,6 +13,7 @@ _base_rollouts = ReplaySimulator.rollouts
 
 async def _profiled(self, request, *args, **kwargs):
     self._mode = profile_for(request, self.config.first_team == _team(self.seat))
+    self._handoff = _handoff_options(request)
     return await _base_rollouts(self, request, *args, **kwargs)
 
 
@@ -21,20 +23,35 @@ def _rank(output, mode):
     return evaluate(state)
 
 
+def _menu(request, prompt):
+    raw = {option_id(o.index): o for o in prompt.options}
+    return (request.kind, request.turn, request.phase, tuple(
+        (o.id, o.kind, r.description, r.value, r.param,
+         (c.code, c.controller, c.location, c.sequence, c.position) if c else None)
+        for o in request.options if (r := raw.get(o.id)) is not None
+        for c in (r.card,)))
+
+
 def _guided_pick(self, request):
-    if request.kind == 'chain' and not self.task.forced:
-        safe = [o for o in request.options if not _waste(request, o)]
+    prompt = self._prompt
+    if request.kind in ('chain','idle') and not self.task.forced:
+        blocked = _self_hit(request,prompt)
+        safe = [o for o in request.options if o.id not in blocked and not _waste(request, o)]
         if len(safe) < len(request.options) and any(o.kind == 'pass' for o in safe):
             request = request.model_copy(update=dict(options=safe))
-            if len(safe) == 1:
-                return [safe[0].id], None
+        elif request.kind=='idle' and blocked and safe:
+            request = request.model_copy(update=dict(options=safe))
+    menu = self._menu = _menu(request, prompt)
     plan = self.task.first_ids
     index = len(self.ours)
-    if self.task.playout and index < len(plan):
-        ids, offered = plan[index]
-        if ids and tuple(o.label for o in request.options) == offered:
-            if set(ids).issubset(o.id for o in request.options):
-                return list(ids), None
+    if self.task.playout and index < len(plan) and not self._miss:
+        ids, offered, *strict = plan[index]
+        matches = strict[0] == menu if strict else tuple(o.label for o in request.options) == offered
+        if matches and ids and set(ids).issubset(o.id for o in request.options):
+            return list(ids), None
+        self._miss = True
+    if request.kind == 'chain' and len(request.options) == 1 and request.options[0].kind == 'pass':
+        return [request.options[0].id], None
     if request.kind=='chain' and self.task.playout and not self.task.forced and not self._trial%2:
         skip=next((o for o in request.options if o.kind=='pass'),None)
         if skip and all(o==skip or response_value(request,o,_team)<0 for o in request.options):
@@ -65,9 +82,12 @@ def _init_v5(self, worker, task, *args, **kwargs):
     mode,*path=mode.split('/')
     self._path=list(map(int,path))
     self._widths=[]
+    self._menus=[]
+    self._miss=False
     if policy:
         task = replace(task, opponent=policy)
     self._trial = int(task.candidate == -2) if task.playout and policy else task.rollout
+    self._scenario = (task.opponent, tuple(self._path))
     self._spent = set()
     self._freedom = [Counter(), Counter()]
     self._links = {}
@@ -110,13 +130,10 @@ def _reply(self, decision):
     if order and self.turn_team != self.team and p.kind == 'idle':
         options = p.options if order[0] == 'activate' else tuple(reversed(p.options))
         if self._break:
-            cards = self.worker.cards(self.task.config)
             def priority(o):
-                if not o.card or o.kind != 'activate':
-                    return 0
-                card = cards.get(o.card.code)
-                text = (card.desc or '').lower() if card else ''
-                return 2 if any(x in text for x in ('destroy', 'banish', 'return it')) else 1
+                rows = lua_index().get(str(o.card.code),()) if o.card and o.kind=='activate' else ()
+                return any(any(c in r[16] for c in ('CATEGORY_DESTROY','CATEGORY_REMOVE','CATEGORY_TOHAND'))
+                           for r in rows if r[0]&o.card.location)
             options = sorted(reversed(options), key=priority, reverse=True)
         for kind in order:
             for o in options:
@@ -137,24 +154,39 @@ def _robust(outputs):
     for out in outputs:
         r = out.result
         groups.setdefault((r.playout, r.candidate, r.rollout), []).append(out)
+    done_by_task, common = {}, {}
+    def cohort(key):
+        playout,candidate,rollout=key
+        return (playout,candidate==-2 if playout else rollout)
+    for key,group in groups.items():
+        done=[o for o in group if _complete(o)]
+        done_by_task[key]=done
+        if done:
+            scenarios={getattr(o.result.state,'_scenario',None) for o in done}
+            shared=common.setdefault(cohort(key),scenarios.copy())
+            shared.intersection_update(scenarios)
     chosen = []
-    compared = changed = 0
-    for group in groups.values():
+    excluded = 0
+    for key,group in sorted(groups.items()):
         good = [o for o in group if not o.result.error and o.result.state is not None]
-        done = [o for o in good if o.result.state.winner is not None or o.result.state.horizon_reached]
+        all_done=done_by_task[key]
+        shared=common.get(cohort(key),set())
+        done=[o for o in all_done if getattr(o.result.state,'_scenario',None) in shared]
+        excluded += len(all_done)-len(done)
+        # No common scenario: retain only a baseline, not a selective stress run.
+        if not done:
+            done=[o for o in all_done if getattr(o.result.state,'_scenario',None)==('passive',())]
+        done.sort(key=lambda o: repr(getattr(o.result.state,'_scenario',None)))
         confirm([o.result.state for o in done])
-        if len(done) > 1:
-            scores = [evaluate(o.result.state) for o in done]
-            compared += 1
-            changed += min(scores) != max(scores)
-            chosen.append(done[scores.index(min(scores))])
+        if done:
+            chosen.append(min(done,key=lambda o:evaluate(o.result.state)))
         else:
-            chosen.append((done or good or group)[0])
-    pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
-    logger.info("AI V6.4: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
-                len(outputs), len(groups), compared, changed,
-                sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure),
-                next((o.result.state._mode for o in chosen if hasattr(o.result.state, '_mode')), '-'))
+            fallback=[o for o in good if getattr(o.result.state,'_scenario',None) in (None,('passive',()))]
+            if fallback:
+                chosen.append(fallback[0])
+            elif not good:
+                chosen.append(group[0])
+    logger.info("AI V6.5: Python outputs=%d tasks=%d unpaired=%d",len(outputs),len(groups),excluded)
     return chosen
 
 
@@ -162,12 +194,32 @@ def _plan_key(t):
     return t.playout,t.candidate,t.rollout
 
 
+def _handoff_options(request):
+    v=request.view or {}
+    if request.kind!='idle' or not v.get('viewer'):
+        return {}
+    side=next((s for s in v.get('sides',()) if s['team']==_team(v['viewer'])),None)
+    if side is None or any(side['monsters']):
+        return {}
+    return {o.id:o.kind in ('end_turn','to_end') for o in request.options
+            if o.kind in ('end_turn','to_end','summon','spsummon','mset')}
+
+
+def _handoff_first(tasks, options):
+    pair={}
+    for t in tasks:
+        if not t.playout and not t.forced and t.rollout==0 and t.horizon=='next_turn' and len(t.first_ids)==1:
+            if t.first_ids[0] in options:
+                pair.setdefault(options[t.first_ids[0]],t)
+    return [*pair.values(),*(t for t in tasks if t not in pair.values())] if len(pair)==2 else tasks
+
+
 def _counter_move(self,p):
     # Count different legal starters, not repeated copies in hand.
     moves={}
     for o in p.options:
         if o.kind in ('activate','summon','spsummon') and o.card and o.card.code:
-            moves.setdefault((o.kind,o.card.code,o.card.location),o.index)
+            moves.setdefault((o.kind,o.card.code,o.card.location,o.description),o.index)
     i=len(self._widths)
     self._widths.append(len(moves))
     if i<len(self._path) and self._path[i]<len(moves):
@@ -217,15 +269,30 @@ def _refine(spare,results):
         line=_line(o)
         if len(line)<2 or line[0] in seen:
             continue
-        for j,(ids,labels) in enumerate(line[1:7],1):
-            if len(ids)!=1 or len(labels)<2:
-                continue
-            alt=next((('o'+str(i),) for i,label in enumerate(labels)
-                      if 'o'+str(i)!=ids[0] and label.startswith(('Activate ','Normal Summon ','Special Summon '))),None)
-            if alt:
-                seen.add(line[0])
-                yield replace(spare.pop(),first_ids=line[:j]+((alt,labels),))
+        menus = getattr(o.result.state, '_menus', ())
+        forks=[]
+        for j,menu in enumerate(menus[1:7],1):
+            if not menu or not all(menus[:j]):
                 break
+            ids,labels = line[j]
+            if len(ids)!=1:
+                continue
+            choices=menu[-1]
+            current=next((x for x in choices if x[0]==ids[0]),None)
+            if not current:
+                continue
+            grave=current[1]=='activate' and current[-1] and current[-1][2]==Location.GRAVE
+            kinds=('to_battle','end_turn') if grave else (
+                ('activate','summon','spsummon','to_battle') if menu[0]=='idle' else
+                (current[1],) if menu[0] in ('battle','select_card','chain','select_option') else ())
+            alt=next(((i,) for kind in kinds for i,k,*_ in choices if k==kind and i!=ids[0]),None)
+            if alt:
+                forks.append((not grave,j,alt,labels,menu))
+        if forks:
+            _,j,alt,labels,menu=min(forks)
+            seen.add(line[0])
+            prefix=tuple((*step,m) for step,m in zip(line[:j],menus))
+            yield replace(spare.pop(),first_ids=prefix+((alt,labels,menu),))
         if not spare:
             break
 
@@ -281,7 +348,8 @@ async def _hybrid(self, tasks, budget):
     explore = [t for t in tasks if t.playout and not t.forced]
     review = [t for t in tasks if not t.playout or t.forced]
     started = time.monotonic()
-    deadline=min(started+budget.time_cap_s,getattr(self,'_deadline',float('inf')))
+    final=getattr(self,'_deadline',float('inf'))
+    deadline=min(started+budget.time_cap_s,final-(.45 if explore else 0))
     if deadline<=started:
         return []
     spare=[]
@@ -324,11 +392,10 @@ async def _hybrid(self, tasks, budget):
     if remaining <= 0:
         return None
     # Baselines first so a deadline cannot starve later candidates.
-    jobs = review + [replace(t, opponent=style) for style in _orders for t in review
-                     if not t.forced and t.opponent == 'passive' and t.horizon == 'next_turn']
-    if explore:
-        jobs = [j for t in jobs for j in ((t,replace(t,candidate=-2)) if t.playout and not t.forced else (t,))]
-    jobs = [replace(t, opponent=mode + ':' + t.opponent) for t in jobs]
+    review = _handoff_first(review,getattr(self,'_handoff',{}))
+    jobs = [[replace(t,opponent=style) for t in review
+             if style is None or not t.forced and t.opponent=='passive' and t.horizon=='next_turn']
+            if style else review for style in (None,*_orders)]
     native = self.native
     self.native = False
     try:
@@ -338,10 +405,17 @@ async def _hybrid(self, tasks, budget):
                 return []
             return list(await _base_run(self,batch,budget.model_copy(update=dict(time_cap_s=left))) or ())
         expand=budget.time_cap_s>1 and not any(t.forced for t in review)
-        results=await run(jobs,deadline-(remaining*.32 if expand else 0))
+        until=deadline-(remaining*.32 if expand else 0)
+        results=[]
+        for group in jobs:
+            marked=[replace(t,opponent=mode+':'+t.opponent) for t in group]
+            second=[replace(t,candidate=-2) for t in marked if t.playout and not t.forced]
+            for phase in (marked,second):
+                for i in range(0,len(phase),8):
+                    results.extend(await run(phase[i:i+8],until))
         if expand and results:
             await _extend(self,review,spare,results,mode,run)
-        if not results or not expand and not explore and len(jobs)==len(review):
+        if not results or not expand and not explore and not any(jobs[1:]):
             return results
         selected = _robust(results)
         return list(paired(selected, logger)) if explore else selected
@@ -431,6 +505,21 @@ def _duplicate_ids(request):
             and (code := hand.get(o.details.get('uid')) or o.details.get('code')) in active}
 
 
+def _handoff_score(options, ids, scores, results):
+    samples={}
+    for r in results:
+        s=r.state
+        if not r.error and s and (s.winner or s.horizon_reached):
+            samples.setdefault(r.candidate,{})[(r.rollout,getattr(s,'_scenario',None))]=s.winner
+    for i in ids:
+        if not options.get(ids[i]) or not (a:=samples.get(i)) or set(a.values())!={'them'}:
+            continue
+        safe=[scores[j] for j in ids if options.get(ids[j]) is False
+              and (b:=samples.get(j)) and a.keys()==b.keys() and 'them' not in b.values()]
+        if safe:
+            scores[i]=min(scores[i],max(safe)-2)
+
+
 def _conserve(self, request, options, scores, wins, results):
     _hold_base(self, request, options, scores, wins, results)
     if request.kind not in ('idle', 'chain') or not request.view:
@@ -461,8 +550,6 @@ def _conserve(self, request, options, scores, wins, results):
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
             logger.info('AI V6.4: redundant backrow %s', o.label)
-        elif o.kind=='activate' and self_hit(request,o,_team):
-            scores[i]-=2500
         elif passed is not None and o.kind == 'activate':
             if _waste(request, o):
                 scores[i] -= 900
@@ -471,7 +558,9 @@ def _conserve(self, request, options, scores, wins, results):
                 scores[i]+=bias
                 logger.info('AI V6.4: response %s %+d gap=%.0f',o.label,bias,scores[i]-passed)
             elif spends_card(o, request.view) and scores[i] >= passed:
-                scores[i] -= 80 if 'negate' in (o.details.get('text') or '').lower() else 2
+                scores[i] -= 2
+    if handoff:=_handoff_options(request):
+        _handoff_score(handoff,{i:o.id for i,o in singles.items()},scores,results)
 
 
 _Rollout._sim_state = _zone_state
@@ -490,19 +579,20 @@ def _attack_probe(self, request):
     if self._trial % 2:
         return
     if request.kind == 'position' and request.phase == 'main1':
-        return next((o for o in options if 'attack position' in o.label.lower()
-                     and (o.details.get('atk') or 0) > 0), None)
+        ids = {option_id(o.index) for o in self._prompt.options if o.value == Position.FACEUP_ATTACK}
+        return next((o for o in options if o.id in ids and (o.details.get('atk') or 0) > 0), None)
     if request.kind == 'idle' and request.phase == 'main1':
         battle = next((o for o in options if o.kind == 'to_battle'), None)
         if battle and not any(self._zone(1-self.team, Location.MZONE)):
             attackers = [c.attack for c in self._zone(self.team, Location.MZONE)
                          if c and c.position & Position.FACEUP_ATTACK and c.attack > 0]
-            if attackers and sum(attackers) >= self._lp(1-self.team):
+            if attackers:
                 return battle
             for o in options:
-                if o.kind == 'reposition' and (o.details.get('atk') or 0) > 0:
-                    if 'attack' in o.label.lower():
-                        return o
+                if o.kind == 'reposition' and (o.details.get('atk') or 0) > 0 and any(
+                        option_id(r.index)==o.id and r.card and r.card.position==Position.FACEUP_DEFENSE
+                        for r in self._prompt.options):
+                    return o
 
 
 _raise_base = PublicOpponent._raise
@@ -554,11 +644,20 @@ def _spent_target(request):
                 data.type & (CardType.CONTINUOUS | CardType.EQUIP | CardType.FIELD | CardType.PENDULUM))
 
 
-from ygo_host.duel.sim_opponent import self_hit
+def _self_hit(request,prompt):
+    v=request.view
+    if request.turn!=1 or not v or any(
+            any(s['monsters']+s['spell_traps']) or s.get('field_spell')
+            for s in v['sides'] if s['team']!=_team(v['viewer'])):
+        return ()
+    return {option_id(o.index) for o in prompt.options if o.kind=='activate' and o.card
+            and o.card.code in (57450198,85252081,57031794) and o.description==o.card.code<<20}
+
+
 def _waste(request, o):
     if request.kind != 'chain' or not request.view or o.kind != 'activate':
         return False
-    return self_hit(request,o,_team) or o.details.get('code') in (5318639, 43898403) and _spent_target(request)
+    return o.details.get('code') in (5318639, 43898403) and _spent_target(request)
 
 
 # Preserve the original checkpoint for verification. A second AI turn is
@@ -591,9 +690,17 @@ def _deeper(self, step):
 
 def _forecast(self):
     out = _run_turns(self)
+    if self.task.playout and self.task.first_ids and len(self.task.first_ids[0])==3 and (
+            self._miss or len(out.ours)<len(self.task.first_ids)):
+        return replace(out,result=out.result.model_copy(update=dict(error='structured route mismatch')))
+    if out.result.state:
+        object.__setattr__(out.result.state,'_menus',tuple(self._menus))
+        object.__setattr__(out.result.state,'_scenario',self._scenario)
     if not hasattr(self, '_checkpoint') or out.result.error or not out.result.state:
         return out
     state, n, k, j = self._checkpoint
+    object.__setattr__(state,'_menus',tuple(self._menus[:n]))
+    object.__setattr__(state,'_scenario',self._scenario)
     future = out.result.state
     if future.winner or self.stopped:
         delta = evaluate(future) - evaluate(state)
@@ -612,15 +719,7 @@ _Rollout._absorb = _deeper
 _Rollout.run = _forecast
 
 def _traits(code, zone=0, materials=99, hand=99, lp=999999):
-    return lua_traits(code, zone, materials, hand, lp) or _fallback(code)
-
-
-@lru_cache(maxsize=4096)
-def _fallback(code):
-    db = _catalog()
-    data = db.get(code) if db else None
-    return classify(code, (data.desc or '').lower() if data else '',
-                    data and data.type & (CardType.TRAP | CardType.QUICKPLAY))
+    return lua_traits(code, zone, materials, hand, lp) or (0,)*10
 
 
 def _potential(self, team, side, ready=False):
@@ -733,7 +832,12 @@ def _measure(self, p, team):
 def _next_choice(self, decision):
     if hasattr(self, '_checkpoint'):
         _measure(self, decision.prompt, self.team)
-    return _our_v55(self, decision)
+    self._prompt, self._menu = decision.prompt, None
+    before = len(self.ours)
+    answer = _our_v55(self, decision)
+    if len(self.ours)>before:
+        self._menus.append(self._menu)
+    return answer
 
 
 _Rollout._our_choice = _next_choice

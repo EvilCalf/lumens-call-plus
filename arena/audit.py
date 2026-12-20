@@ -1,0 +1,141 @@
+"""Sample league games for process review, without modifying league results."""
+import argparse
+import json
+from pathlib import Path
+import random
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from threading import Event, Timer
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from arena.engine import Duel, INTERNAL, prepare
+from arena.league import digest, encode
+from lumens_zh import ai, lua_traits
+from lumens_zh.paths import Game
+
+
+def sample(rows, count, risks, seed):
+    finished = sorted(((g,r) for g,r in rows if r['status']=='finished'),key=lambda row:row[0]['id'])
+    random_rows = random.Random(seed).sample(finished, min(count,len(finished)))
+    selected = [(g,r,'random') for g,r in random_rows]
+    seen = {g['id'] for g,_,_ in selected}
+    def priority(row):
+        g,r = row
+        return (r['status']=='finished', -max((m for side in r['ms'] for m in side),default=0),g['id'])
+    selected.extend((g,r,'risk') for g,r in sorted(rows,key=priority)
+                    if g['id'] not in seen)
+    return selected[:len(random_rows)+risks]
+
+
+def flags(frames):
+    """Triage only: a frame is before the action, not a proof of avoidable loss."""
+    notes = []
+    attacks = set()
+    for i,f in enumerate(frames):
+        seat = f['team']
+        if seat < 0:
+            continue
+        side, rival = f['sides'][seat],f['sides'][1-seat]
+        turn = f['turn'],seat
+        label = f['label']
+        if label.startswith('Attack with '):
+            attacks.add(turn)
+        tags = []
+        if (f['turn']>1 and label=='End the turn' and f['active']==seat and
+                f['phase']=='main1' and turn not in attacks and
+                not any(rival['monsters']) and any(c and c[2]>0 and c[4]==1 for c in side['monsters']) and
+                any(name=='Enter the Battle Phase' for name,_ in f['scores'])):
+            tags.append('passed_open_battle')
+        following = frames[i+1] if i+1<len(frames) else None
+        if (following and following['turn']==f['turn'] and f['active']==seat and
+                label.startswith('Activate ') and any(side['monsters']) and
+                not any(following['sides'][seat]['monsters']) and
+                following['sides'][seat]['extra']>side['extra']):
+            tags.append('own_field_emptied_extra_return')
+        if f['ms']>10000:
+            tags.append('decision_over_10s')
+        if tags:
+            notes.append(dict(frame=i,step=f.get('step'),tags=tags,team=seat,
+                              turn=f['turn'],source=f.get('source'),label=label))
+    return notes
+
+
+def run(db, output, count, risks, seed, timeout):
+    with sqlite3.connect(db.resolve().as_uri()+'?mode=ro',uri=True) as conn:
+        manifest = json.loads(conn.execute('SELECT data FROM manifest').fetchone()[0])
+        rows = [(json.loads(s),json.loads(r)) for s,r in conn.execute(
+            'SELECT spec,result FROM games WHERE result IS NOT NULL ORDER BY id')]
+    chosen = sample(rows,count,risks,seed)
+    if not chosen:
+        raise ValueError('no eligible completed league rows')
+    game = Game()
+    decks = {d['id']:{k:d[k] for k in ('main','extra')} for d in json.loads(
+        (game.tree/'content/game/enemy_decks.json').read_text(encoding='utf-8-sig'))}
+    if (digest(encode(decks).encode()) != manifest['decks'] or
+            game.runtime.name!=manifest['runtime'] or
+            digest((INTERNAL/'ygo_res/vendor/build/ocgcore.dll').read_bytes())!=manifest['core'] or
+            {p.name:digest(p.read_bytes()) for p in game.card_db_dir.glob('*.cdb')}!=manifest['card_db'] or
+            any(digest((Path(__file__).parent/n).read_bytes())!=manifest['harness'][n]
+                for n in ('engine.py','seat.py'))):
+        raise ValueError('league cards, runtime, core or replay harness has changed')
+    output.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='lumens-audit-') as tmp:
+        folder = Path(tmp)
+        prepare(folder)
+        if ai.PLUS!=manifest['candidate'] or digest((folder/lua_traits.NAME).read_bytes())!=manifest['index']:
+            raise ValueError('league candidate or Lua index has changed')
+        rev = manifest['revision']
+        old = 'original'
+        if rev!='original':
+            old = 'baseline'
+            sources = {n:subprocess.check_output(['git','show',f'{rev}:ai/{n}'],cwd=ai.ROOT)
+                       for n in ('build.py','hybrid.py','strategy.py')}
+            image = ai.build((folder/'original.bin').read_bytes(),sources=sources,expected=manifest['baseline'])
+            (folder/'baseline.bin').write_bytes(image)
+        elif ai.fingerprint((folder/'original.bin').read_bytes())!=manifest['baseline']:
+            raise ValueError('league baseline has changed')
+        for g,original,stratum in chosen:
+            path = output/(g['id']+'.json')
+            duel, expired = Duel(folder),Event()
+            frames, responses = [],[]
+            def expire():
+                expired.set()
+                duel.stop()
+            timer = Timer(timeout,expire)
+            versions = [old,old]
+            versions[g['seat']] = 'plus'
+            result = error = None
+            timer.start()
+            try:
+                result = duel.play([decks[d] for d in g['decks']],versions,g['seed'],
+                                   manifest['lp'],manifest['speed'],frames.append,
+                                   fixed_work=manifest['max_jobs'],record=lambda step,choice:responses.append([step,choice]))
+            except (RuntimeError,ValueError,OSError) as exc:
+                error = str(exc)
+            finally:
+                timer.cancel()
+            notes = flags(frames)
+            with path.open('x',encoding='utf-8') as out:
+                json.dump(dict(spec=g,stratum=stratum,seed=seed,manifest=manifest,
+                               league_status=original['status'],league_winner=original['winner'],
+                               replay=result,timeout=expired.is_set(),error=error,
+                               exact_replay=False,flags=notes,responses=responses,frames=frames),
+                          out,ensure_ascii=False,separators=(',',':'))
+            print(g['id'],stratum,len(frames),'frames',len(notes),'flags',
+                  'timeout' if expired.is_set() else result or error,flush=True)
+
+
+if __name__=='__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('db',type=Path)
+    p.add_argument('output',type=Path)
+    p.add_argument('--random',type=int,default=6)
+    p.add_argument('--risk',type=int,default=3)
+    p.add_argument('--seed',type=int,default=142)
+    p.add_argument('--timeout',type=int,default=300)
+    a = p.parse_args()
+    if min(a.random,a.risk)<0 or a.random+a.risk<1 or a.timeout<1:
+        p.error('invalid sample counts or timeout')
+    run(a.db,a.output,a.random,a.risk,a.seed,a.timeout)

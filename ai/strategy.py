@@ -64,49 +64,6 @@ def explain(state, weights=DEFAULT_WEIGHTS):
     terms['sample'] = getattr(state, '_sample_adjust', 0)
     return terms
 
-import re
-
-
-def classify(code, text, fast):
-    # Text is an estimate. Reserve the top band for broad activation negates.
-    once = 'once per turn' in text or 'once while face-up' in text
-    stop = 0
-    if fast or 'quick effect' in text:
-        if 'negate' in text:
-            broad = 'card or effect is activated' in text or 'activates a card or effect' in text
-            stop = 1200 if broad else 720
-        elif 'banish' in text or 'return it' in text:
-            stop = 825
-        elif 'destroy' in text:
-            if 'spell/trap' in text or 'spell or trap' in text:
-                stop = 310
-            elif 'summons a monster' in text or 'summoned' in text:
-                stop = 470
-            else:
-                stop = 630 if 'monster' in text else 750
-    if code in (27204311, 94145021, 32909498, 68304193):
-        stop = 650
-    if code in (14558127, 97268402):
-        stop = 720
-    armor = 0
-    if 'unaffected by' in text:
-        armor = 730
-    elif 'cannot be destroyed' in text or 'cannot target this card' in text:
-        armor = 450
-    elif 'would be destroyed' in text:
-        armor = 320
-    revive = 'special summon this card from your gy' in text
-    recycle = 360 if revive or 'if this card is sent to the gy' in text else 0
-    starter = ('from your deck to your hand' in text or 'special summon' in text
-               and 'from your deck' in text)
-    lock = any(k in text for k in ('neither player can', 'your opponent cannot activate',
-                                   'your opponent cannot special summon',
-                                   'is banished instead', 'can only special summon once'))
-    cost = re.search(r'detach (\d+)', text)
-    equipped = 'equipped monster' in text or 'equipped with this card' in text
-    return (stop, armor, recycle, int(cost[1]) if cost else 0,
-            'discard 1 card' in text, once, starter, revive, lock, equipped)
-
 def opening(opts,scores,db):
     # Don't bury a usable engine under backrow on turn one.
     active={c for o in opts.values() if o.kind=='activate' and o.details.get('card_type')=='spell'

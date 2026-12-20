@@ -55,7 +55,7 @@ def lua_index():
         log.info('AI V6.4: Lua index %d cards',len(db))
         return db
     except (OSError, ValueError, TypeError, zlib.error, AttributeError, IndexError):
-        log.warning('AI V6.4: no Lua index, using text')
+        log.warning('AI: no Lua index; effect priors disabled')
         lua_index.threats = {}
         return {}
 
@@ -111,7 +111,6 @@ def lua_traits(code, zone, materials, hand, lp):
 with open("strategy.py", encoding="utf8") as stream:
     strategy = "".join(line for line in stream if line.strip() and not line.lstrip().startswith("#"))
 compile(strategy, "strategy.py", "exec")
-patch("ygo_ai.search.evaluate", "exec(" + repr(strategy) + ")")
 
 
 patch('ygo_engine.hidden','''
@@ -131,16 +130,17 @@ def _idle_hand(self,p,default):
                 return o.index
     return pick
 PublicOpponent._idle = _idle_hand
-def self_hit(r,o,team):
-    v=r.view
-    return r.turn==1 and o.details.get('code') in (57450198,85252081,57031794) and (': Negate' in o.label or ': Destroy' in o.label) and not any(
-        any(s['monsters']+s['spell_traps']) or s.get('field_spell') for s in v['sides'] if s['team']!=team(v['viewer']))
 ''')
 
 with open("hybrid.py", encoding="utf8") as stream:
     # The wrapper stores this source verbatim inside a fixed-size archive slot.
     source = "".join(line for line in stream if line.strip() and not line.lstrip().startswith("#"))
 compile(source, "hybrid.py", "exec")
+# Use the space saved by removing text classification without changing PYZ offsets.
+start_robust = source.index("def _robust(")
+end_robust = source.index("def _plan_key(")
+patch("ygo_ai.search.evaluate", "exec(" + repr(strategy) + ")\nROBUST_SOURCE=" + repr(source[start_robust:end_robust]))
+source = source[:start_robust] + "from ygo_ai.search.evaluate import ROBUST_SOURCE\nexec(ROBUST_SOURCE)\n" + source[end_robust:]
 # Store the planner in the native adapter's unused archive space. Execute it
 # in the replay simulator namespace so both search paths use the same code.
 start_plan = source.index("def _plan_key(")

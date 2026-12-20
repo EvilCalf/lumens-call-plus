@@ -47,7 +47,7 @@ function setup(i,catalog){
   for(const [id,name,n,x] of catalog)deck.add(new Option(name+' · '+n+' / '+x,id))
   deck.value=i?'blue_eyes':'red_eyes_beatdown'
   if(!deck.value)deck.selectedIndex=i
-  ai.add(new Option('V6.4 强化 AI','plus'));ai.add(new Option('原版 CPU','original'))
+  ai.add(new Option('V6.5.1 强化 AI','plus'));ai.add(new Option('原版 CPU','original'))
   ai.selectedIndex=i
   file.onchange=async()=>{
     try{
@@ -184,7 +184,9 @@ function render(){
     const row=el('div','result'+(label===f.label?' selected':''),translate(label))
     row.append(el('b','',v.toLocaleString('zh-CN')));score.append(row)
   }
-  if(!score.children.length)score.append(el('p','',!f?'等待决策':f.team<0?'本局结束':'本步没有候选评分（脚本、沿用计划或自动选择）'))
+  const sources={new_line:'采用新路线',cached_line:'沿用已有路线',scored:'已比较候选',fallback:'无搜索分数 / 回退'}
+  if(f?.source)score.prepend(el('p','',sources[f.source]||f.source))
+  if(!score.children.length)score.append(el('p','',!f?'等待决策':f.team<0?'本局结束':'本步没有候选评分'))
   const h=$('history');h.replaceChildren()
   frames.forEach((step,i)=>{
     const x=el('button','entry '+players[step.team]+(index===i?' selected':''))
@@ -248,7 +250,8 @@ $('start').onclick=async()=>{
   $('start').disabled=true
   try{
     const data=await api('start',{decks:players.map((_,i)=>$('deck'+i).value==='custom'?uploads[i]:$('deck'+i).value),
-      versions:players.map((_,i)=>$('ai'+i).value),count:+$('count').value,lp:+$('lp').value,seed:+$('seed').value,speed:$('budget').value})
+      versions:players.map((_,i)=>$('ai'+i).value),count:+$('count').value,lp:+$('lp').value,seed:+$('seed').value,
+      speed:$('budget').value})
     readTeams();generation++;session=data.id;game=0;games=[];frames=[];running=true;index=0;playing=true
     review(true);refresh();poll()
   }catch(e){$('error').textContent=e.message;$('start').disabled=false}
