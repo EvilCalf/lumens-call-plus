@@ -17,7 +17,10 @@ def compare(folder, revision, fixed_work, tactics=False):
         ['git', 'show', f'{revision}:ai/{name}'], cwd=ai.ROOT)
         for name in ('build.py', 'hybrid.py', 'strategy.py')}
     original = (folder/'original.bin').read_bytes()
-    (folder/'baseline.bin').write_bytes(ai.build(original, sources=sources, expected=ai.V64))
+    baseline=ai.build(original,sources=sources,expected=None)
+    fingerprint=ai.fingerprint(baseline)
+    print('baseline',revision,ai.VERSIONS.get(fingerprint,fingerprint),flush=True)
+    (folder/'baseline.bin').write_bytes(baseline)
     arena = Arena(folder)
     decks = [arena.deck(key) for key in (('red_eyes_beatdown','dragonmaid') if tactics
                                        else ('super_quantum','blue_eyes'))]
@@ -73,7 +76,7 @@ def compare(folder, revision, fixed_work, tactics=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--revision', default='55b0188')
+    parser.add_argument('--revision', default='c759a50')
     parser.add_argument('--wall-clock', action='store_true')
     parser.add_argument('--max-jobs', type=int, default=48)
     parser.add_argument('--tactics', action='store_true')

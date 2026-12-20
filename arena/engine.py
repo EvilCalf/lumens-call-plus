@@ -1,9 +1,12 @@
 """Create temporary host images and relay only the chosen prompt answers."""
 import contextlib
 import json
+import os
+import shutil
 import subprocess
 import threading
 
+from arena.job import ProcessJob
 from lumens_zh import ai, lua_traits
 from lumens_zh.paths import Game, ROOT
 
@@ -20,6 +23,29 @@ def prepare(folder):
     (folder/'original.bin').write_bytes(data)
     (folder/'plus.bin').write_bytes(ai.build(data))
     (folder/lua_traits.NAME).write_bytes(lua_traits.compile_index())
+
+
+def prepare_workers(folder, versions=('original','plus')):
+    """Frozen workers must load the same executable and index as their seat."""
+    for version in versions:
+        home = folder/'workers'/version
+        home.mkdir(parents=True,exist_ok=True)
+        internal = home/'_internal'
+        shutil.copytree(INTERNAL,internal,dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(lua_traits.NAME))
+        if version=='plus':
+            shutil.copy2(folder/lua_traits.NAME,internal/lua_traits.NAME)
+        shutil.copy2(folder/(version+'.bin'),home/'ygo-host.exe')
+
+
+def worker_environment(game, internal, data):
+    env = os.environ.copy()
+    for name in ('YGO_INPROCESS','YGO_UPDATE_DIR','YGO_NATIVE','YGO_NATIVE_SIM'):
+        env.pop(name,None)
+    env.update(YGO_ROOT=str(game.runtime), YGO_CARD_DB_DIR=str(game.card_db_dir),
+               OCGCORE_LIB=str(internal/'ygo_res/vendor/build/ocgcore.dll'),
+               LOCALAPPDATA=str(data), TMP=str(data), TEMP=str(data))
+    return env
 
 
 def send(proc, value):
@@ -58,30 +84,67 @@ class Duel:
         self.folder = folder
         self.processes = []
         self.cancelled = threading.Event()
+        self._guard = threading.Lock()
+        self._job = None
+        self.job_counts = None
+
+    def process_counts(self):
+        with self._guard:
+            return self._job.counts() if self._job else self.job_counts
 
     def stop(self):
         self.cancelled.set()
-        for proc in self.processes.copy():
-            kill(proc)
+        with self._guard:
+            if self._job:
+                self._job.terminate()
+            else:
+                for proc in self.processes:
+                    kill(proc)
 
     def play(self, decks, versions, seed, lp, speed, frame, *, prefix=(), fixed_work=False,
-             record=None, metrics_only=False, log_tag='seat', profile=False):
+             record=None, metrics_only=False, log_tag='seat', profile=False, probe=None,
+             production=False):
+        if production and (speed is not None or fixed_work or profile or probe):
+            raise ValueError('游戏内搜索配置不能使用调试预算')
         game = Game()
         with contextlib.ExitStack() as stack:
+            job = ProcessJob() if production else None
+            if job:
+                with self._guard:
+                    self._job = job
+                stack.callback(job.close)
+            finished = False
+
             def launch(version, tag, **config):
                 log = self.folder/f'{log_tag}{tag}.log'
                 stderr = stack.enter_context(log.open('wb'))
-                proc = subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive',
-                    '-ExecutionPolicy','Bypass','-File','boot.ps1',str(INTERNAL)],
-                    cwd=ROOT/'arena',stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=stderr)
-                stack.callback(reap,proc)
-                self.processes.append(proc)
-                if self.cancelled.is_set():
-                    kill(proc)
-                    raise RuntimeError('duel cancelled during startup')
-                proc.stdin.write(str(self.folder/(version+'.bin')).encode()+b'\n')
+                if production:
+                    binary = self.folder/'workers'/version/'ygo-host.exe'
+                    internal = binary.parent/'_internal'
+                    isolated = self.folder/('user-seat-'+tag)
+                    isolated.mkdir(exist_ok=True)
+                    env = worker_environment(game,internal,isolated)
+                else:
+                    binary = self.folder/(version+'.bin')
+                    internal,env = INTERNAL,None
+                with self._guard:
+                    if self.cancelled.is_set():
+                        raise RuntimeError('duel cancelled during startup')
+                    proc = subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive',
+                        '-ExecutionPolicy','Bypass','-File','boot.ps1',str(internal)],
+                        cwd=ROOT/'arena',stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=stderr,env=env)
+                    stack.callback(reap,proc)
+                    self.processes.append(proc)
+                    if job:
+                        try:
+                            job.add(proc)
+                        except OSError:
+                            kill(proc)
+                            raise
+                proc.stdin.write(str(binary).encode()+b'\n')
                 send(proc,dict(runtime=str(game.runtime),db=str(game.card_db_dir),
-                               plus=version!='original',**config))
+                               plus=version!='original',production=production,
+                               probe=probe if tag=='0' else None,**config))
                 return proc,log
 
             try:
@@ -95,6 +158,7 @@ class Duel:
                         if a.get('winner') != b.get('winner'):
                             raise ValueError('双方对战结果不一致')
                         frame(dict(a['final'],team=-1,label='对局结束',scores=[],ms=0))
+                        finished = True
                         return dict(winner=a['winner'],searched=[a['searched'],b['searched']])
                     if (a['step'],a['kind']) != (b['step'],b['kind']) or bool(a.get('wait'))==bool(b.get('wait')):
                         raise ValueError('双方决策不同步，请换一个种子重试')
@@ -111,4 +175,18 @@ class Duel:
                             answer['frame'].update(step=answer['step'], choice=answer['choice'])
                         frame(answer['frame'])
             finally:
-                self.stop()
+                try:
+                    if job and finished:
+                        with contextlib.suppress(TimeoutError):
+                            self.job_counts = job.wait_empty(timeout=5)
+                    if not self.job_counts:
+                        self.stop()
+                        if job:
+                            self.job_counts = job.wait_empty()
+                finally:
+                    with self._guard:
+                        self._job = None
+                        if job:
+                            # Close before reaping even if termination or
+                            # accounting failed; kill-on-close is the fallback.
+                            job.close()

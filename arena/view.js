@@ -47,7 +47,7 @@ function setup(i,catalog){
   for(const [id,name,n,x] of catalog)deck.add(new Option(name+' · '+n+' / '+x,id))
   deck.value=i?'blue_eyes':'red_eyes_beatdown'
   if(!deck.value)deck.selectedIndex=i
-  ai.add(new Option('V6.5.1 强化 AI','plus'));ai.add(new Option('原版 CPU','original'))
+   ai.add(new Option('Mod 强化 AI','plus'));ai.add(new Option('原版 CPU','original'))
   ai.selectedIndex=i
   file.onchange=async()=>{
     try{
@@ -176,9 +176,9 @@ function render(){
   $('action').textContent=f?(f.team<0?result(games[game]):players[f.team]+'  ›  '+translate(f.label)):(running?'等待 AI 决策…':'选择卡组，开始第一场 AI 对战')
   $('chain').textContent=f?.chain.length?'连锁  '+f.chain.map((x,i)=>(i+1)+' '+translate(x)).join(' → '):''
   $('cost').textContent=f?f.ms+' ms':''
-  const [first=0,second=0]=f?.replies||[]
-  $('depth').hidden=!f?.forks&&!first&&!second
-  $('depth').textContent='续招方案 '+(f?.forks||0)+'　反击首步 '+first+'　反击次步 '+second
+  const [tested=0,matched=0]=f?.replies||[]
+  $('depth').hidden=!f?.forks&&!tested
+  $('depth').textContent='续招方案 '+(f?.forks||0)+'　已完成反制模拟 '+tested+'　可比较场景 '+matched
   const score=$('scores');score.replaceChildren()
   for(const [label,v] of [...(f?.scores||[])].sort((a,b)=>b[1]-a[1])){
     const row=el('div','result'+(label===f.label?' selected':''),translate(label))
@@ -250,8 +250,7 @@ $('start').onclick=async()=>{
   $('start').disabled=true
   try{
     const data=await api('start',{decks:players.map((_,i)=>$('deck'+i).value==='custom'?uploads[i]:$('deck'+i).value),
-      versions:players.map((_,i)=>$('ai'+i).value),count:+$('count').value,lp:+$('lp').value,seed:+$('seed').value,
-      speed:$('budget').value})
+      versions:players.map((_,i)=>$('ai'+i).value),count:+$('count').value,lp:+$('lp').value,seed:+$('seed').value})
     readTeams();generation++;session=data.id;game=0;games=[];frames=[];running=true;index=0;playing=true
     review(true);refresh();poll()
   }catch(e){$('error').textContent=e.message;$('start').disabled=false}

@@ -9,12 +9,12 @@ toc = start + int.from_bytes(image[start+8:start+12], "big")
 entries = dict(marshal.loads(image[toc:]))
 
 
-def compact(code):
-    # Python 3.14 CO_HAS_DOCSTRING. Keep constant indices and debug locations.
-    values = [compact(c) if isinstance(c, type(code)) else c for c in code.co_consts]
+def compact(code, locations=True):
+    # Python 3.14 CO_HAS_DOCSTRING. Keep all constant indices.
+    values = [compact(c, locations) if isinstance(c, type(code)) else c for c in code.co_consts]
     if code.co_flags & 0x4000000 and values and isinstance(values[0], str):
         values[0] = ""
-    return code.replace(co_consts=tuple(values))
+    return code.replace(co_consts=tuple(values), co_linetable=code.co_linetable if locations else b"")
 
 
 def patch(key, source):
@@ -30,12 +30,18 @@ def patch(key, source):
         original if item == "ORIGINAL" else item for item in wrapper.co_consts
     ))
     payload = zlib.compress(marshal.dumps(wrapper), 9)
+    if len(payload) > size and key != "ygo_engine.hidden":
+        # Original bytecode, exception tables and the Mod's diagnostics stay
+        # intact. Reclaim original debug locations only when the slot needs it.
+        wrapper = wrapper.replace(co_consts=tuple(
+            compact(item, False) if item is original else item for item in wrapper.co_consts))
+        payload = zlib.compress(marshal.dumps(wrapper), 9)
     if len(payload) > size:
         raise ValueError(f"{key} exceeds its archive slot by {len(payload)-size}")
     image[pos:pos+size] = payload.ljust(size, b"\0")
 
 
-patch('ygo_ai.search.simulator', '''for preset in TIER_BUDGETS.values():
+budget_source = '''for preset in TIER_BUDGETS.values():
     preset.update(max_candidates=10, rollouts_per_candidate=2, playouts=128,
                   time_cap_s=8.5, line_cap_s=9.3)
 del preset
@@ -83,18 +89,6 @@ def confirm(states):
                 object.__setattr__(s,'_tactics',s._tactics+value-s._forecast)
                 object.__setattr__(s,'_forecast',value)
 
-def response_delta(results,play,skip,bias):
-    # Compare only completed continuations using the same rollout seeds.
-    p={(r.candidate,r.rollout):r.state._pressure for r in results
-       if r.state and r.state.winner is None and r.state.horizon_reached and hasattr(r.state,'_pressure')}
-    diffs=[v-p[play,k] for (i,k),v in p.items() if i==skip and (play,k) in p]
-    if diffs:
-        if max(diffs)<=0 and bias>0:
-            return 0
-        if min(diffs)>=180 and bias<0:
-            return 0
-    return bias
-
 def lua_traits(code, zone, materials, hand, lp):
     rows = lua_index().get(str(code))
     if not rows:
@@ -106,7 +100,7 @@ def lua_traits(code, zone, materials, hand, lp):
     return (top[1],armor[2],max((r[3] for r in active),default=0),top[4],top[5],top[6],
             any(r[7] for r in rows),any(r[8] for r in rows),any(r[9] for r in active),armor[10])
 """)
-''')
+'''
 
 with open("strategy.py", encoding="utf8") as stream:
     strategy = "".join(line for line in stream if line.strip() and not line.lstrip().startswith("#"))
@@ -136,11 +130,8 @@ with open("hybrid.py", encoding="utf8") as stream:
     # The wrapper stores this source verbatim inside a fixed-size archive slot.
     source = "".join(line for line in stream if line.strip() and not line.lstrip().startswith("#"))
 compile(source, "hybrid.py", "exec")
-# Use the space saved by removing text classification without changing PYZ offsets.
-start_robust = source.index("def _robust(")
-end_robust = source.index("def _plan_key(")
-patch("ygo_ai.search.evaluate", "exec(" + repr(strategy) + ")\nROBUST_SOURCE=" + repr(source[start_robust:end_robust]))
-source = source[:start_robust] + "from ygo_ai.search.evaluate import ROBUST_SOURCE\nexec(ROBUST_SOURCE)\n" + source[end_robust:]
+patch("ygo_ai.search.evaluate", "exec(" + repr(strategy) + ")")
+patch("ygo_ai.search.simulator", budget_source)
 # Store the planner in the native adapter's unused archive space. Execute it
 # in the replay simulator namespace so both search paths use the same code.
 start_plan = source.index("def _plan_key(")

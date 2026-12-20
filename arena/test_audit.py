@@ -13,7 +13,7 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(len({g['id'] for g,_,_ in selected}),3)
 
     def test_flags_require_evidence_and_do_not_label_an_error(self):
-        own = dict(monsters=[[1,'Test',1800,0,1,False,0,False]],extra=0)
+        own = dict(monsters=[[1,'Test',1800,0,'attack',False,0,False]],extra=0)
         empty = dict(monsters=[],extra=0)
         frame = dict(team=0,turn=3,active=0,phase='main1',label='End the turn',ms=0,
                      sides=[own,empty],scores=[['Enter the Battle Phase',100]])

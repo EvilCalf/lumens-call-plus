@@ -20,8 +20,9 @@ if __name__ == '__main__':
         sys.exit(0)
     os.environ['LUMENS_ZH_GAME'] = str(game)
 
-from arena.engine import Duel, prepare
+from arena.engine import Duel, prepare, prepare_workers
 from arena.art import ArtCache
+from lumens_zh import ai
 from lumens_zh.paths import Game, DATA_DIR, ROOT
 
 def load(path):
@@ -76,10 +77,10 @@ class Arena:
     def start(self, body):
         decks = [self.deck(x) for x in body['decks']]
         versions = body['versions']
-        n,seed,lp,speed = (body[k] for k in ('count','seed','lp','speed'))
+        n,seed,lp = (body[k] for k in ('count','seed','lp'))
         if (len(decks)!=2 or not isinstance(versions,list) or len(versions)!=2 or
                 any(v not in ('plus','original') for v in versions) or
-                speed not in ('fast','normal','full') or lp not in (4000,8000) or
+                'speed' in body or lp not in (4000,8000) or
                 type(n)!=int or not 1<=n<=100 or type(seed)!=int or not 0<=seed<=2147483500):
             raise ValueError('对战参数无效')
         with self.lock:
@@ -88,18 +89,19 @@ class Arena:
             self.games = []
             self.match = dict(lp=lp,teams=[
                 [self.names.get(self.decks[x]['name'],self.decks[x]['name']) if isinstance(x,str) else 'YDK 自选卡组',
-                 'V6.5.1 强化 AI' if v=='plus' else '原版 CPU'] for x,v in zip(body['decks'],versions)])
+                 f'{ai.LABEL} 强化 AI' if v=='plus' else '原版 CPU'] for x,v in zip(body['decks'],versions)])
             self.id += 1
             self.cancel = False
             self.running = True
             self.message = '正在准备独立引擎'
-            threading.Thread(target=self.run,args=(decks,versions,n,seed,lp,speed),daemon=True).start()
+            threading.Thread(target=self.run,args=(decks,versions,n,seed,lp),daemon=True).start()
             return self.id
 
-    def run(self, decks, versions, n, seed, lp, speed):
+    def run(self, decks, versions, n, seed, lp):
         try:
             if not (self.folder/'ready').exists():
                 prepare(self.folder)
+                prepare_workers(self.folder)
                 (self.folder/'ready').touch()
             for i in range(n):
                 flip = i%2
@@ -119,7 +121,8 @@ class Arena:
                             frame['team'] ^= 1
                     frames.append(frame)
                 order = slice(None,None,-1 if flip else 1)
-                result = self.duel.play(decks[order],versions[order],seed+i,lp,speed,publish)
+                result = self.duel.play(decks[order],versions[order],seed+i,lp,None,publish,
+                                        production=True)
                 if result:
                     if flip:
                         if result['winner']<2:

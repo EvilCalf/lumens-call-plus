@@ -1,6 +1,6 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
 from dataclasses import replace
-from ygo_ai.search.simulator import lua_traits, response_value, response_delta, confirm, lua_index
+from ygo_ai.search.simulator import lua_traits, response_value, confirm, lua_index
 from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, paired, opening
 from ygo_host.duel.prompts import option_id
 
@@ -14,6 +14,9 @@ _base_rollouts = ReplaySimulator.rollouts
 async def _profiled(self, request, *args, **kwargs):
     self._mode = profile_for(request, self.config.first_team == _team(self.seat))
     self._handoff = _handoff_options(request)
+    self._families = _hand_copies(request)
+    self._request_kind = request.kind
+    self._evidence=[]
     return await _base_rollouts(self, request, *args, **kwargs)
 
 
@@ -34,6 +37,7 @@ def _menu(request, prompt):
 
 def _guided_pick(self, request):
     prompt = self._prompt
+    labels = tuple(o.label for o in request.options)
     if request.kind in ('chain','idle') and not self.task.forced:
         blocked = _self_hit(request,prompt)
         safe = [o for o in request.options if o.id not in blocked and not _waste(request, o)]
@@ -46,7 +50,7 @@ def _guided_pick(self, request):
     index = len(self.ours)
     if self.task.playout and index < len(plan) and not self._miss:
         ids, offered, *strict = plan[index]
-        matches = strict[0] == menu if strict else tuple(o.label for o in request.options) == offered
+        matches = strict[0] == menu if strict else labels == offered
         if matches and ids and set(ids).issubset(o.id for o in request.options):
             return list(ids), None
         self._miss = True
@@ -79,15 +83,16 @@ _orders = {
 
 def _init_v5(self, worker, task, *args, **kwargs):
     mode, _, policy = task.opponent.partition(':')
-    mode,*path=mode.split('/')
-    self._path=list(map(int,path))
-    self._widths=[]
+    mode,_,counter=mode.partition('/')
+    self._counter=counter
+    self._counter_done=False
+    self._replies_available=None
     self._menus=[]
     self._miss=False
     if policy:
         task = replace(task, opponent=policy)
     self._trial = int(task.candidate == -2) if task.playout and policy else task.rollout
-    self._scenario = (task.opponent, tuple(self._path))
+    self._scenario = (task.opponent, (counter,) if counter else ())
     self._spent = set()
     self._freedom = [Counter(), Counter()]
     self._links = {}
@@ -106,7 +111,7 @@ def _init_v5(self, worker, task, *args, **kwargs):
 def _reply(self, decision):
     p = decision.prompt
     _measure(self, p, 1-self.team)
-    if self.turn_team!=self.team and p.kind=='idle' and len(self._widths)<2:
+    if self.turn_team!=self.team and p.kind=='idle' and self._replies_available is None:
         move=_counter_move(self,p)
         if move is not None:
             return move
@@ -148,6 +153,12 @@ def _reply(self, decision):
     return _base_choice(self, decision)
 
 
+def _risk_rank(out):
+    state = out.result.state
+    # Terminal outcome is an engine fact, independent of board heuristics.
+    return (state.winner == 'us') - (state.winner == 'them'), evaluate(state)
+
+
 def _robust(outputs):
     # Preserve one real response trace per original task for line verification.
     groups = {}
@@ -159,35 +170,77 @@ def _robust(outputs):
         playout,candidate,rollout=key
         return (playout,candidate==-2 if playout else rollout)
     for key,group in groups.items():
-        done=[o for o in group if _complete(o)]
+        done=[o for o in group if _complete(o) and not (_scenario(o) or (None, ()))[1]]
         done_by_task[key]=done
         if done:
-            scenarios={getattr(o.result.state,'_scenario',None) for o in done}
+            scenarios={_scenario(o) for o in done}
             shared=common.setdefault(cohort(key),scenarios.copy())
             shared.intersection_update(scenarios)
     chosen = []
     excluded = 0
     for key,group in sorted(groups.items()):
-        good = [o for o in group if not o.result.error and o.result.state is not None]
         all_done=done_by_task[key]
         shared=common.get(cohort(key),set())
-        done=[o for o in all_done if getattr(o.result.state,'_scenario',None) in shared]
+        done=[o for o in all_done if _scenario(o) in shared]
         excluded += len(all_done)-len(done)
         # No common scenario: retain only a baseline, not a selective stress run.
         if not done:
-            done=[o for o in all_done if getattr(o.result.state,'_scenario',None)==('passive',())]
-        done.sort(key=lambda o: repr(getattr(o.result.state,'_scenario',None)))
+            done=[o for o in all_done if _scenario(o) in (None, ('passive',()))]
+        done.sort(key=lambda o: repr(_scenario(o)))
         confirm([o.result.state for o in done])
         if done:
-            chosen.append(min(done,key=lambda o:evaluate(o.result.state)))
-        else:
-            fallback=[o for o in good if getattr(o.result.state,'_scenario',None) in (None,('passive',()))]
-            if fallback:
-                chosen.append(fallback[0])
-            elif not good:
-                chosen.append(group[0])
-    logger.info("AI V6.5: Python outputs=%d tasks=%d unpaired=%d",len(outputs),len(groups),excluded)
+            chosen.append(min(done,key=_risk_rank))
+    logger.info("AI: Python outputs=%d selected=%d unpaired=%d",len(outputs),len(chosen),excluded)
     return chosen
+
+
+def _draw_scores(outputs):
+    broad = _robust(outputs)
+    best = {}
+    for o in broad:
+        best.setdefault(o.result.candidate, o)  # Sorted by draw; primary wins ties.
+    cohort = {i for i, o in best.items() if o.result.rollout == 0}
+    draws = {}
+    for o in outputs:
+        r = o.result
+        if r.candidate in cohort and r.rollout in (0, 1) and _complete(o):
+            case = _scenario(o)
+            if case is None or not case[1]:
+                draws.setdefault((case, r.rollout), {})[r.candidate] = o
+    cases = sorted((case for (case, draw), col in draws.items() if draw == 0
+                    and col.keys() == cohort and draws.get((case, 1), {}).keys() == cohort), key=repr)
+    if not cases:
+        return list(best.values())
+    # Keep primary-only stress evidence if the second draw times out.
+    singles = [col for (case, draw), col in draws.items()
+               if draw == 0 and case not in cases and col.keys() == cohort]
+    for i in cohort:
+        floor = best[i]
+        if floor.result.state.winner == 'them':
+            continue
+        ranked = [(_risk_rank(col[i]), col[i]) for col in singles]
+        for case in cases:
+            a, b = (draws[case, j][i] for j in (0, 1))
+            sa, sb = a.result.state, b.result.state
+            if sa.winner or sb.winner:
+                out = min((a,b), key=_risk_rank)
+                ranked.append((_risk_rank(out), out))
+            else:
+                x, y = evaluate(sa), evaluate(sb)
+                ranked.append(((0, min(x, y) + .4 * abs(x-y)), a))
+        (_, value), out = min(ranked, key=lambda pair: pair[0])
+        state = out.result.state
+        if not state.winner:
+            # Publish the score on a copy. Raw evidence and response traces
+            # still describe the original draw, not an invented board.
+            result, state = copy.copy(out.result), copy.copy(state)
+            out = copy.copy(out)
+            object.__setattr__(state, '_sample_adjust', value-evaluate(state)
+                               + getattr(state, '_sample_adjust', 0))
+            object.__setattr__(result, 'state', state)
+            object.__setattr__(out, 'result', result)
+        best[i] = out
+    return [o for i, o in best.items() if i in cohort]
 
 
 def _plan_key(t):
@@ -215,15 +268,19 @@ def _handoff_first(tasks, options):
 
 
 def _counter_move(self,p):
-    # Count different legal starters, not repeated copies in hand.
+    # An engine menu index is local. Use the effect and card identity, and
+    # decline to match ambiguity rather than silently choosing a different copy.
     moves={}
     for o in p.options:
         if o.kind in ('activate','summon','spsummon') and o.card and o.card.code:
-            moves.setdefault((o.kind,o.card.code,o.card.location,o.description),o.index)
-    i=len(self._widths)
-    self._widths.append(len(moves))
-    if i<len(self._path) and self._path[i]<len(moves):
-        return list(moves.values())[self._path[i]]
+            c=o.card
+            slot=c.sequence if c.location in (Location.MZONE,Location.SZONE) else -1
+            key=','.join(map(str,(o.kind,c.code,c.location,c.position,slot,o.description,o.param)))
+            moves[key]=None if key in moves else o.index
+    self._replies_available=tuple(k for k,i in moves.items() if i is not None)
+    move=moves.get(self._counter)
+    self._counter_done=move is not None
+    return move
 
 
 def _complete(o):
@@ -231,34 +288,80 @@ def _complete(o):
     return not r.error and r.state and (r.state.winner or r.state.horizon_reached)
 
 
-def _branches(review,results):
-    # Select the best few candidates by their weakest completed result.
-    pool={_plan_key(t):t for t in review if not t.forced and t.horizon=='next_turn'}
-    worst={}
-    for o in results:
-        k=_plan_key(o.result)
-        if k in pool and _complete(o) and not o.result.state.winner:
-            if k not in worst or evaluate(o.result.state)<evaluate(worst[k].result.state):
-                worst[k]=o
-    seen=set()
-    for k in sorted(worst,key=lambda k:evaluate(worst[k].result.state),reverse=True):
-        t,o=pool[k],worst[k]
-        widths=getattr(o.result.state,'_widths',())
-        if not widths or not widths[0] or not o.ours and t.playout:
-            continue
-        identity=(t.playout,t.rollout if t.playout else t.candidate)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        if t.playout:
-            t=replace(t,first_ids=_line(o))
-        yield t,widths[0]
-        if len(seen)>=4:
-            break
+def _scenario(o):
+    return getattr(o.result.state,'_scenario',None)
+
+
+def _hand_copies(request):
+    if request.kind != 'idle':
+        return {}
+    groups = {}
+    for o in request.options:
+        d = o.details
+        if d.get('location') == 'hand' and d.get('code') and d.get('uid'):
+            key = (o.kind, o.label, repr(sorted((k,v) for k,v in d.items() if k != 'uid')))
+            groups.setdefault(key, []).append((o.id, d['uid']))
+    # Diversity only. Don't share a score across copies or merge two effects
+    # offered by the same card even if the UI renders them identically.
+    return {i: group[0][0] for group in groups.values()
+            if len(group) > 1 and len({uid for _,uid in group}) == len(group)
+            for i,_ in group}
+
+
+def _finalists(review,results,broad,handoff,families=None):
+    # Rank by broad evidence; force replies on the primary draw only.
+    pool={t.candidate:t for t in review if not t.playout and not t.forced
+          and t.rollout==0 and t.horizon=='next_turn' and t.opponent=='passive'}
+    broad={o.result.candidate:o for o in broad if o.result.candidate in pool}
+    if any(o.result.state.winner=='us' for o in broad.values()):
+        return [],()
+    calm={o.result.candidate:o for o in results if not o.result.playout
+          and o.result.rollout==0 and _complete(o) and _scenario(o)==('passive',())}
+    ranked=sorted(pool.keys() & broad.keys() & calm.keys(),
+                  key=lambda i:(-evaluate(broad[i].result.state),i))
+    ranked=[i for i in ranked if not broad[i].result.state.winner]
+    protected={}
+    distinct={}
+    families=families or {}
+    for i in ranked:
+        ids=pool[i].first_ids
+        key=tuple(families.get(o,o) for o in ids) if len(ids)==1 else (i,)
+        distinct.setdefault(key,i)
+        if len(ids)==1 and ids[0] in handoff:
+            protected.setdefault(handoff[ids[0]],i)
+    unique=list(distinct.values())
+    picked=list(dict.fromkeys([*unique[:2],*protected.values(),*unique,*ranked]))[:4]
+    if len(picked)<2:
+        return [],()
+    menus=[getattr(calm[i].result.state,'_reply_keys',()) or () for i in picked]
+    common=set(menus[0]).intersection(*menus[1:])
+    return [pool[i] for i in picked],tuple(k for k in menus[0] if k in common)[:3]
+
+
+def _final_scores(selected, finalists, columns):
+    if not columns:
+        return selected
+    minima={i:min((column[i] for column in columns),key=_risk_rank)
+            for i in finalists}
+    floors={i:min((o,minima[i]),key=_risk_rank)
+            for o in selected if (i:=o.result.candidate) in finalists}
+    if all(o.result.state.winner=='them' for o in floors.values()):
+        # Do not discard the untested peers or erase the observed defeats.
+        return [floors.get(o.result.candidate,o) for o in selected]
+    return [floors.get(o.result.candidate,o) for o in selected
+            if o.result.candidate in finalists or o.result.state.winner=='us']
 
 
 def _line(o):
     return tuple((tuple(s.option_ids),tuple(s.offered)) for s in o.ours)
+
+
+def _strict_line(o):
+    line=_line(o)
+    menus=getattr(o.result.state,'_menus',())
+    if line and len(line)==len(menus) and all(menus):
+        return tuple((*step,menu) for step,menu in zip(line,menus))
+    return ()
 
 
 def _refine(spare,results):
@@ -297,50 +400,47 @@ def _refine(spare,results):
             break
 
 
-async def _extend(self,review,spare,results,mode,run):
+async def _extend(self,review,spare,results,broad,mode,run):
     if spare:
         variants=list(_refine(spare,results))
         self._forks=len(variants)
         variants+=spare
         review.extend(variants)
-        batch=[replace(t,opponent=mode+':passive',candidate=c)
-               for t in variants for c in (t.candidate,-2)]
-        results.extend(await run(batch))
-    candidates=list(_branches(review,results))
-    # Reply search: branch at the opponent's first main-phase choice, then
-    # extend the most damaging opening for each surviving plan.
-    parents=[(t,(),width) for t,width in candidates]
-    counts=[]
-    for depth in (1,2):
-        tasks={}
-        for i in range(3):
-            for t,path,width in parents:
-                if i<width:
-                    route=path+(i,)
-                    tasks[_plan_key(t),route]=replace(t,opponent=mode+''.join('/'+str(n) for n in route)+':passive')
-        # Separate batches keep the result-to-route mapping unambiguous
-        # even if the worker pool returns partial results out of order.
-        best={}
-        count=0
-        for i in range(3):
-            batch={k:(path,t) for (k,path),t in tasks.items() if path[-1]==i}
-            if not batch:
-                continue
-            for o in await run([t for _,t in batch.values()]):
-                k=_plan_key(o.result)
-                if k not in batch or not _complete(o):
-                    continue
-                path,t=batch[k]
-                count+=1
-                results.append(o)
-                widths=getattr(o.result.state,'_widths',())
-                value=evaluate(o.result.state)
-                if len(widths)>depth and (k not in best or value<best[k][0]):
-                    best[k]=(value,t,path,widths[depth])
-        counts.append(count)
-        parents=[x[1:] for x in best.values()]
-    self._replies=counts
-    logger.info('AI V6.4: forks=%d replies=%s',getattr(self,'_forks',0),counts)
+        await _sample_batch([replace(t,opponent=mode+':passive') for t in variants],results,run)
+    candidates,keys=_finalists(review,results,broad,getattr(self,'_handoff',{}),
+                              getattr(self,'_families',{})) if (
+        getattr(self,'_request_kind','idle')=='idle') else ([],())
+    ids={t.candidate for t in candidates}
+    columns=[]
+    tested=0
+    for key in keys:
+        batch=[replace(t,opponent=mode+'/'+key+':passive') for t in candidates]
+        column={o.result.candidate:o for o in await run(batch)
+                if _complete(o) and _scenario(o)==('passive',(key,))}
+        tested+=len(column)
+        if column.keys()==ids:
+            columns.append(column)
+    self._replies=[tested,len(columns)]
+    logger.info('AI: forks=%d counter_returns=%d counter_columns=%d',getattr(self,'_forks',0),*self._replies)
+    return ids,columns
+
+
+async def _sample_batch(group,results,run):
+    primary=[]
+    for i in range(0,len(group),8):
+        primary.extend(await run(group[i:i+8]))
+    results.extend(primary)
+    plans={t.rollout:t for t in group if t.playout and not t.forced}
+    if not plans:
+        return
+    second=[]
+    for o in primary:
+        r=o.result
+        if r.playout and r.rollout in plans and _complete(o) and (line:=_strict_line(o)):
+            second.append(replace(plans[r.rollout],candidate=-2,first_ids=line))
+    second.sort(key=lambda t:t.rollout)
+    for i in range(0,len(second),8):
+        results.extend(await run(second[i:i+8]))
 
 
 async def _hybrid(self, tasks, budget):
@@ -352,6 +452,17 @@ async def _hybrid(self, tasks, budget):
     deadline=min(started+budget.time_cap_s,final-(.45 if explore else 0))
     if deadline<=started:
         return []
+    if context:=getattr(self,'_verification',None):
+        if len(tasks)!=1 or not tasks[0].forced:
+            return []
+        task=replace(tasks[0],opponent=context)
+        native=self.native
+        self.native=False
+        try:
+            out=await _base_run(self,[task],budget.model_copy(update=dict(time_cap_s=deadline-started)))
+        finally:
+            self.native=native
+        return [o for o in out or () if _complete(o) and tuple(o.responses)==tuple(task.forced)]
     spare=[]
     if explore and self.native:
         limit = budget.model_copy(update=dict(time_cap_s=(deadline-started)*.30))
@@ -392,6 +503,9 @@ async def _hybrid(self, tasks, budget):
     if remaining <= 0:
         return None
     # Baselines first so a deadline cannot starve later candidates.
+    # Compare different first moves before spending budget on more draws of
+    # the same move. A slow batch must not starve all later root candidates.
+    review.sort(key=lambda t:(t.playout,t.rollout if not t.playout else 0))
     review = _handoff_first(review,getattr(self,'_handoff',{}))
     jobs = [[replace(t,opponent=style) for t in review
              if style is None or not t.forced and t.opponent=='passive' and t.horizon=='next_turn']
@@ -408,30 +522,71 @@ async def _hybrid(self, tasks, budget):
         until=deadline-(remaining*.32 if expand else 0)
         results=[]
         for group in jobs:
-            marked=[replace(t,opponent=mode+':'+t.opponent) for t in group]
-            second=[replace(t,candidate=-2) for t in marked if t.playout and not t.forced]
-            for phase in (marked,second):
-                for i in range(0,len(phase),8):
-                    results.extend(await run(phase[i:i+8],until))
-        if expand and results:
-            await _extend(self,review,spare,results,mode,run)
+            await _sample_batch([replace(t,opponent=mode+':'+t.opponent) for t in group],
+                                results,lambda batch:run(batch,until))
         if not results or not expand and not explore and not any(jobs[1:]):
             return results
-        selected = _robust(results)
-        return list(paired(selected, logger)) if explore else selected
+        selected = _draw_scores([o for o in results if not o.result.playout])
+        if expand:
+            finalists,columns=await _extend(self,review,spare,results,selected,mode,run)
+            selected = _final_scores(selected,finalists,columns)
+        else:
+            columns=()
+        if not any(t.forced for t in review):
+            self._evidence=[o.result for o in results if _complete(o) and not o.result.playout]
+            self._evidence.extend(o.result for column in columns for o in column.values())
+        return selected+list(paired([o for o in results if o.result.playout],logger)) if explore else selected
     finally:
         self.native = native
 
 
 from ygo_ai.search.agent import SearchAgent
 _decide=SearchAgent.decide
+_adopt=SearchAgent._adopt_line
+_verify=ReplaySimulator.verify
+
+
+class _RejectLine(Exception):
+    pass
+
+
+async def _adopt_checked(self, request, simulator, budget, scores, lines, table, started):
+    try:
+        return await _adopt(self,request,simulator,budget,scores,lines,table,started)
+    except _RejectLine:
+        return None
+
+
+async def _verify_checked(self, playout, budget):
+    original=self._playouts.get(playout)
+    if original is None or not _complete(original) or not _strict_line(original):
+        raise _RejectLine
+    state=original.result.state
+    scenario=_scenario(original)
+    if not scenario or scenario[1] or time.monotonic()>=self._deadline:
+        raise _RejectLine
+    # Reuse the first sample, its opponent policy and the worker's original
+    # responses. Do not let a failed replay reach the stock timeout bypass.
+    self._verification=getattr(state,'_mode',self._mode)+':'+scenario[0]
+    try:
+        verified=await _verify(self,playout,budget)
+    finally:
+        self._verification=None
+    if verified is None or self._playouts.get(playout) is not original or time.monotonic()>=self._deadline:
+        raise _RejectLine
+    return verified
+
+
 async def _timed(self,request):
     if isinstance(self.simulator,ReplaySimulator):
         self.simulator._deadline=time.monotonic()+9.35
         self.simulator._forks=0
         self.simulator._replies=[]
+        self.simulator._evidence=[]
     return await _decide(self,request)
 SearchAgent.decide=_timed
+SearchAgent._adopt_line=_adopt_checked
+ReplaySimulator.verify=_verify_checked
 _Rollout.__init__ = _init_v5
 _Rollout._their_choice = _reply
 _Rollout._pick = _guided_pick
@@ -481,7 +636,6 @@ def _zone_state(self):
         pressure = _mobility(self._freedom[1-self.team])
         own = _mobility(self._freedom[self.team]) if hasattr(self, '_checkpoint') else 0
         object.__setattr__(state, '_pressure', pressure)
-        object.__setattr__(state,'_widths',tuple(self._widths))
         object.__setattr__(state, '_mode', self._mode)
         object.__setattr__(state, '_tactics', edge + own - pressure * PROFILES[self._mode][7]+getattr(self,'_ready',0))
     return state
@@ -509,21 +663,32 @@ def _handoff_score(options, ids, scores, results):
     samples={}
     for r in results:
         s=r.state
-        if not r.error and s and (s.winner or s.horizon_reached):
+        if not r.error and not getattr(r,'playout',False) and s and (s.winner or s.horizon_reached):
             samples.setdefault(r.candidate,{})[(r.rollout,getattr(s,'_scenario',None))]=s.winner
     for i in ids:
         if not options.get(ids[i]) or not (a:=samples.get(i)) or set(a.values())!={'them'}:
             continue
         safe=[scores[j] for j in ids if options.get(ids[j]) is False
-              and (b:=samples.get(j)) and a.keys()==b.keys() and 'them' not in b.values()]
+              and (b:=samples.get(j)) and a.keys() & b.keys() and 'them' not in b.values()]
         if safe:
             scores[i]=min(scores[i],max(safe)-2)
+
+
+def response_delta(results,play,skip,bias):
+    points={(r.candidate,r.rollout,getattr(r.state,'_scenario',None)):r.state._pressure for r in results
+            if not getattr(r,'error',None) and not getattr(r,'playout',False)
+            and r.state and r.state.winner is None and r.state.horizon_reached and hasattr(r.state,'_pressure')}
+    diffs=[v-points[play,k,s] for (i,k,s),v in points.items() if i==skip and (play,k,s) in points]
+    if diffs and (bias>0 and max(diffs)<=0 or bias<0 and min(diffs)>=180):
+        return 0
+    return bias
 
 
 def _conserve(self, request, options, scores, wins, results):
     _hold_base(self, request, options, scores, wins, results)
     if request.kind not in ('idle', 'chain') or not request.view:
         return
+    evidence=getattr(getattr(self,'simulator',None),'_evidence',()) or results
     duplicates = _duplicate_ids(request) if request.kind == 'idle' else set()
     opts = {o.id: o for o in request.options}
     singles = {i: opts[ids[0]] for i, ids in enumerate(options)
@@ -554,13 +719,13 @@ def _conserve(self, request, options, scores, wins, results):
             if _waste(request, o):
                 scores[i] -= 900
             elif (bias:=response_value(request,o,_team)):
-                bias=response_delta(results,i,skip,bias)
+                bias=response_delta(evidence,i,skip,bias)
                 scores[i]+=bias
                 logger.info('AI V6.4: response %s %+d gap=%.0f',o.label,bias,scores[i]-passed)
             elif spends_card(o, request.view) and scores[i] >= passed:
                 scores[i] -= 2
     if handoff:=_handoff_options(request):
-        _handoff_score(handoff,{i:o.id for i,o in singles.items()},scores,results)
+        _handoff_score(handoff,{i:o.id for i,o in singles.items()},scores,evidence)
 
 
 _Rollout._sim_state = _zone_state
@@ -690,17 +855,22 @@ def _deeper(self, step):
 
 def _forecast(self):
     out = _run_turns(self)
-    if self.task.playout and self.task.first_ids and len(self.task.first_ids[0])==3 and (
+    if not self.task.forced and self.task.playout and self.task.first_ids and (
             self._miss or len(out.ours)<len(self.task.first_ids)):
-        return replace(out,result=out.result.model_copy(update=dict(error='structured route mismatch')))
+        error='structured route mismatch' if len(self.task.first_ids[0])==3 else 'guided route mismatch'
+        return replace(out,result=out.result.model_copy(update=dict(error=error)))
+    if self._counter and not self._counter_done:
+        return replace(out,result=out.result.model_copy(update=dict(error='counter unavailable')))
     if out.result.state:
         object.__setattr__(out.result.state,'_menus',tuple(self._menus))
         object.__setattr__(out.result.state,'_scenario',self._scenario)
+        object.__setattr__(out.result.state,'_reply_keys',self._replies_available)
     if not hasattr(self, '_checkpoint') or out.result.error or not out.result.state:
         return out
     state, n, k, j = self._checkpoint
     object.__setattr__(state,'_menus',tuple(self._menus[:n]))
     object.__setattr__(state,'_scenario',self._scenario)
+    object.__setattr__(state,'_reply_keys',self._replies_available)
     future = out.result.state
     if future.winner or self.stopped:
         delta = evaluate(future) - evaluate(state)
@@ -718,8 +888,14 @@ def _forecast(self):
 _Rollout._absorb = _deeper
 _Rollout.run = _forecast
 
-def _traits(code, zone=0, materials=99, hand=99, lp=999999):
-    return lua_traits(code, zone, materials, hand, lp) or (0,)*10
+_named_material={57450198:73422829,57031794:59975920,85252081:12369277}
+
+
+def _traits(code, zone=0, materials=99, hand=99, lp=999999, overlay=()):
+    row=lua_traits(code, zone, materials, hand, lp) or (0,)*10
+    if (needed:=_named_material.get(code)) and needed not in overlay:
+        return (0,*row[1:])
+    return row
 
 
 def _potential(self, team, side, ready=False):
@@ -733,7 +909,7 @@ def _potential(self, team, side, ready=False):
                 continue
             code = c.alias or c.code
             interaction, armor, recycle, materials, discard, shared, starter, revive, lock, equip = _traits(
-                code, zone, len(c.overlay_codes), side.hand, side.lp)
+                code, zone, len(c.overlay_codes), side.hand, side.lp,c.overlay_codes)
             if equip and (zone != Location.SZONE or not c.equip_target):
                 armor = 0
             if zone == Location.GRAVE:

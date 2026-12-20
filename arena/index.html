@@ -19,13 +19,12 @@
 <h2>对战设置</h2>
 <div id="teams"></div>
 <div class="form">
-<label>搜索预算<select id="budget"><option value="fast">快速搜索</option><option value="normal">标准搜索</option><option value="full">各版本默认</option></select></label>
 <label>初始 LP<select id="lp"><option>4000</option><option>8000</option></select></label>
 <label>随机种子<input type="number" id="seed" min="0" max="2147483500" value="42"></label>
 <label>局数 · 交替先手<input id="count" type="number" min="1" max="100" value="1"></label>
 </div>
 <button class="gold" id="start">开始对战</button><div id="error" role="alert"></div>
-<p>首局 A 先手。候选串行回放，快速模式不额外探索组合路线。暂停播放不暂停模拟。</p>
+<p>首局 A 先手。双方使用对应版本的游戏内搜索配置。播放倍速只影响回放。</p>
 </div>
 <div id="review" hidden>
 <div class="match"><select id="games" aria-label="选择对局"></select><button id="stop">停止模拟</button></div>

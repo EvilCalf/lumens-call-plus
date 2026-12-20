@@ -119,7 +119,8 @@ def row(e, funcs, kind):
             else:
                 stop = 750
     armor = PROTECT.get(event, 0)
-    lock = event in LOCK or (event == 'EFFECT_TO_GRAVE_REDIRECT' and 'LOCATION_REMOVED' in e.get('Value',''))
+    lock = (event in LOCK and not (event == 'EFFECT_CANNOT_ATTACK' and 'TYPE_SINGLE' in typ)
+            or event == 'EFFECT_TO_GRAVE_REDIRECT' and 'LOCATION_REMOVED' in e.get('Value',''))
     revive = 'CATEGORY_SPECIAL_SUMMON' in cat and bool(zone & 16) and 'GetHandler()' in op
     recycle = 360 if revive or event == 'EVENT_TO_GRAVE' else 0
     starter = 'CATEGORY_SEARCH' in cat or ('CATEGORY_SPECIAL_SUMMON' in cat and 'LOCATION_DECK' in target)

@@ -38,6 +38,10 @@ assert m._traits(48626373, m.Location.MZONE, 0)[8]
 assert m._traits(14558127, m.Location.HAND)[0] > 0
 assert m._traits(14558127, m.Location.MZONE)[0] == 0
 assert m._traits(46986414) == (0,)*10
+for beast, layer in m._named_material.items():
+    wrong=m._traits(beast,m.Location.MZONE,1,overlay=(14558127,))
+    right=m._traits(beast,m.Location.MZONE,1,overlay=(layer,))
+    assert wrong[0]==0 and right[0]>0 and not right[8],(beast,wrong,right)
 
 def game(player,enemy,key,lp=8000,first=1):
     a=TeamConfig(duelists=(DeckList(main=(46986414,)*18+tuple(player)),),starting_lp=lp)
@@ -111,6 +115,12 @@ for request, code, bias in zip(captured, (70368879, 55144522), (-240, 160)):
         return NS(candidate=candidate, rollout=rollout, state=state)
     pair = [sample(0, 0), sample(1, 250 if bias < 0 else 0)]
     assert m.response_delta(pair, 0, 1, bias) == 0
+    pair[1].state._scenario=('break',())
+    assert m.response_delta(pair, 0, 1, bias) == bias
+    pair[0].state._scenario=('break',())
+    pair[1].error='incomplete'
+    assert m.response_delta(pair, 0, 1, bias) == bias
+    pair[1].error=None
     pair[1].rollout = 1
     assert m.response_delta(pair, 0, 1, bias) == bias
     ally = dict(request.view, viewer='p1', chain=[link,dict(link,controller='p2')])
@@ -350,25 +360,17 @@ for i, action in enumerate(('Normal Summon', 'Set')):
     plans.append(m.replace(t, first_ids=plan, candidate=-1, rollout=i))
 
 
-probes = []
-async def run_jobs(self, jobs, budget):
-    if not probes:
-        assert len(jobs) == 2 and all(t.candidate != -2 for t in jobs)
-    probes.append([t.opponent for t in jobs])
-    return [w.rollout(job) for job in jobs]
-
-
+attack,defense=[w.rollout(m.replace(plan,opponent='build:passive')).result.state for plan in plans]
 original_run = m._base_run
-m._base_run = run_jobs
-try:
-    m._hybrid(NS(native=False, _mode='build'), plans, m.SearchBudget()).send(None)
-except StopIteration as completed:
-    attack, defense = [o.result.state for o in completed.value]
-finally:
-    m._base_run = original_run
-print('Reply branches',probes[1:])
-assert any(s.count('/')==2 for batch in probes[1:] for s in batch)
-assert len({s for batch in probes[1:] for s in batch if s.count('/')==1})>=2
+
+# A worker can consume the primary trace without borrowing the route slot
+# as a new draw seed. Exercise the real worker as well as the gate below.
+primary_task=m.replace(plans[0],rollout=7,opponent='build:passive')
+primary=w.rollout(primary_task)
+assert m._strict_line(primary)
+forced=w.rollout(m.replace(primary_task,first_ids=(),forced=primary.responses))
+assert m._complete(forced) and forced.responses==primary.responses
+assert forced.result.state.model_dump(exclude={'decisions'})==primary.result.state.model_dump(exclude={'decisions'})
 
 # A timed-out later batch must not discard the earlier completed candidates.
 chunks=[]
@@ -411,12 +413,14 @@ alt,=m._refine([plans[0]],[sample])
 assert len(alt.first_ids)==3 and alt.first_ids[2][0]==('o9',)
 
 # Extra counterexamples are meaningful, but cannot rank an untested peer.
-def result(candidate, score, scenario):
+def result(candidate, score, scenario, rollout=0, winner=None, complete=True):
     from copy import copy
     state=copy(attack)
     object.__setattr__(state,'_scenario',scenario)
-    object.__setattr__(state,'_sample_adjust',score)
-    return NS(result=NS(playout=False,candidate=candidate,rollout=0,state=state,error=None))
+    object.__setattr__(state,'winner',winner)
+    object.__setattr__(state,'horizon_reached',complete)
+    object.__setattr__(state,'_sample_adjust',score-m.evaluate(state))
+    return NS(result=NS(playout=False,candidate=candidate,rollout=rollout,state=state,error=None))
 
 same=('passive',())
 counter=('break',())
@@ -426,6 +430,141 @@ assert m._robust([a,b,bad])==[a,b]
 assert m._robust([bad,b,a])==[a,b]
 also_bad=result(1,-200,counter)
 assert m._robust([a,also_bad,b,bad])==[bad,also_bad]
+
+# Reuse the measured seed-42 Blue Layer scores, leaving raw evidence intact.
+blue=[result(n%2,score,scenario,n//2)
+      for scenario,scores in ((same, (3710.4,4025.4,3253.8,4688.2)),
+                              (counter, (262.8,781.4,3069.0,1955.8)),
+                              (('v5_body',()), (262.8,2155.6,3069.0,3393.0)))
+      for n,score in enumerate(scores)]
+def points(outputs):
+    return {o.result.candidate:round(m.evaluate(o.result.state),2) for o in outputs}
+
+def primary_break():
+    return points(o for o in blue if o.result.rollout==0 and m._scenario(o)==counter)
+
+assert primary_break()=={0:262.8,1:781.4}
+assert points(m._draw_scores(blue))=={0:1385.28,1:1251.16}
+assert points(m._draw_scores(list(reversed(blue))))=={0:1385.28,1:1251.16}
+assert primary_break()=={0:262.8,1:781.4}
+
+# No selective second draw or credit for an unfinished response.
+one_sided=[a,b,result(0,5000,same,1),result(1,0,same,1,complete=False)]
+assert m._draw_scores(one_sided)==[a,b]
+assert m._draw_scores([a,b,result(0,5000,same,1),result(1,0,counter,1)])==[a,b]
+won=result(0,0,same,1,'us')
+lost=result(0,0,same,1,'them')
+other_draw=result(1,0,same,1)
+assert points(m._draw_scores([a,b,won,other_draw]))=={0:100,1:0}
+assert m._draw_scores([a,b,lost,other_draw])[0] is lost
+assert m._draw_scores([result(0,0,same,0,'us'),b,won,other_draw])[0].result.state.winner=='us'
+assert points(m._draw_scores([a,b,bad,also_bad,result(0,5000,same,1),other_draw]))=={0:-1000,1:-200}
+primary_loss=result(0,0,counter,0,'them')
+assert m._draw_scores([a,b,primary_loss,also_bad,result(0,5000,same,1),other_draw])[0] is primary_loss
+from ygo_ai.search.evaluate import DEFAULT_WEIGHTS
+root_scores,wins=m.SearchAgent._scores(NS(weights=DEFAULT_WEIGHTS),[
+    lost.result,result(1,-4000,same).result,result(2,0,same,winner='us').result])
+assert root_scores[0]<root_scores[1] and wins=={2}
+
+# Explicit counteractions compare by semantics, not the engine's local index.
+unit=NS(code=91152256,location=m.Location.HAND,sequence=0,position=0)
+x=NS(kind='summon',card=unit,index=0,description=0,param=0)
+y=NS(kind='activate',card=unit,index=1,description=10,param=0)
+probe=NS(_counter='')
+assert m._counter_move(probe,NS(options=[x,y])) is None
+ka,kb=probe._replies_available
+probe._counter=kb
+assert m._counter_move(probe,NS(options=[NS(**(vars(y)|{'index':0})),x]))==0
+assert probe._counter_done
+assert m._counter_move(probe,NS(options=[x])) is None and not probe._counter_done
+assert m._counter_move(probe,NS(options=[y,y])) is None and not probe._counter_done
+
+# A fifth candidate cannot erase a complete finalist column, but missing,
+# out-of-order or selective results cannot change the comparison.
+base=[result(i,500-i*100,same) for i in range(5)]
+for o in base:
+    object.__setattr__(o.result.state,'_reply_keys',(ka,kb))
+review=[m.replace(t,playout=False,candidate=i,rollout=0,opponent='passive',horizon='next_turn')
+        for i in range(5)]
+targets,keys=m._finalists(review,base,base,{})
+ids={task.candidate for task in targets}
+assert ids=={0,1,2,3} and keys==(ka,kb), (ids,keys)
+
+# Two apparently identical hand copies shouldn't crowd out a different move.
+# Keep their scores separate and use the spare copy only if there's room.
+def hand_move(i, uid, *, label='Activate White Layer', kind='activate', **details):
+    return NS(id=f'o{i}',kind=kind,label=label,
+              details=dict({'code':73422829,'location':'hand','uid':uid},**details))
+
+opt0,opt1=hand_move(0,'white-a'),hand_move(1,'white-b')
+ambiguous=hand_move(2,'white-b')
+ordered=[m.replace(task,first_ids=(f'o{i}',)) for i,task in enumerate(review)]
+for unrelated in (hand_move(2,'white-c',kind='mset'),hand_move(2,'white-c',level=6),
+                  hand_move(2,'white-c',label='Other effect'),hand_move(2,'white-c',location='field_spell')):
+    options=[opt0,opt1,unrelated]
+    assert m._hand_copies(NS(kind='idle',options=options))=={'o0':'o0','o1':'o0'}
+assert not m._hand_copies(NS(kind='idle',options=[opt0,opt1,ambiguous]))
+assert not m._hand_copies(NS(kind='chain',options=[opt0,opt1]))
+families=m._hand_copies(NS(kind='idle',options=[opt0,opt1]))
+targets,_=m._finalists(ordered,base,base,{},families)
+assert [task.candidate for task in targets]==[0,2,3,4]
+targets,_=m._finalists(ordered[:4],base[:4],base[:4],{},families)
+assert [task.candidate for task in targets]==[0,2,3,1]
+
+tested=[result(i,-1000+i*100,('passive',(ka,))) for i in range(4)]
+assert m._robust([*base,*tested])==base
+assert m._final_scores(base,ids,[])==base
+assert m._final_scores(base,ids,[{o.result.candidate:o for o in reversed(tested)}])==tested
+defeats={i:result(i,0,('passive',(ka,)),winner='them') for i in ids}
+assert m._final_scores(base,ids,[defeats])==[*(defeats[i] for i in range(4)),base[-1]]
+async def counter_batch(tasks):
+    key=tasks[0].opponent.split('/',1)[1].split(':',1)[0]
+    if key==ka:
+        return list(reversed(tested))
+    return [result(i,-2000,('passive',(kb,))) for i in (0,1,3)]
+try:
+    probe=NS()
+    m._extend(probe,review,[],base,base,'build',counter_batch).send(None)
+except StopIteration as done:
+    selected,columns=done.value
+    assert selected==ids and len(columns)==1 and probe._replies==[7,1]
+
+# Matching the first option or matching displayed labels is not a route proof.
+from copy import copy
+def line_result(candidate, ids, scenario=same):
+    state=copy(attack)
+    object.__setattr__(state,'_scenario',scenario)
+    object.__setattr__(state,'_menus',menus)
+    return NS(ours=[NS(option_ids=(i,),offered=()) for i in ids],
+              result=NS(playout=True,candidate=candidate,rollout=9,state=state,error=None))
+head=line_result(-1,('o8','o7'))
+assert not list(m.paired([head,line_result(-2,('o8','o4'))],m.logger))
+assert not list(m.paired([head,line_result(-2,('o8','o7'),counter)],m.logger))
+assert list(m.paired([head,line_result(-2,('o8','o7'))],m.logger))==[head]
+
+async def test_replay_gate():
+    from time import monotonic
+    sim=NS(_mode='build',_deadline=monotonic()+30,_playouts={9:head})
+    verify,adopt=m._verify,m._adopt
+    answer=None
+    async def replay(sim,id,budget):
+        assert sim._verification=='build:passive'
+        return answer
+    async def adopt_line(agent,request,sim,budget,scores,lines,table,started):
+        return await m._verify_checked(sim,9,budget)
+    m._verify,m._adopt=replay,adopt_line
+    try:
+        def adopt():
+            return m._adopt_checked(None,None,sim,None,None,None,None,None)
+        assert await adopt() is None and sim._verification is None
+        answer=head.result.state
+        assert await adopt() is answer
+        sim._deadline=0
+        assert await adopt() is None
+    finally:
+        m._verify,m._adopt=verify,adopt
+
+m.run_now(test_replay_gate())
 
 # On an empty field, prioritize a complete handoff comparison without adding
 # jobs or treating an unfinished or differently sampled branch as survival.

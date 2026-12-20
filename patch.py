@@ -736,11 +736,11 @@ def status():
             _say(f"{name}: {sum(1 for v in data.values() if v)}/{len(data)} 已翻译")
 
 
-MENU = """
+MENU = f"""
   Lumen's Call Plus 增强包
   ---------------------
-  F  安装三级汉化和 V6.5.1 强化 AI
-  A  单独启用 V6.5.1 强化 AI（模拟时读取玩家手牌和牌库构成）
+  F  安装三级汉化和 {ai.LABEL} 强化 AI
+  A  单独启用 {ai.LABEL} 强化 AI（模拟时读取玩家手牌和牌库构成）
   D  仅还原 AI
   1  一级：卡名、卡片效果、系统提示
   2  二级：一级 + 剧情、对话、遗物/诅咒/角色等游戏内容

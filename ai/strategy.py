@@ -77,25 +77,40 @@ def opening(opts,scores,db):
                 scores[i]-=600
 
 def paired(outputs, log):
-    # Keep the original trace for verification. Never convert a speculative
-    # second draw into a winning line or replay it against the first deck.
-    other = {o.result.rollout: o for o in outputs
-             if o.result.playout and o.result.candidate == -2 and not o.result.error}
-    for o in outputs:
-        r = o.result
+    groups={}
+    def signature(out):
+        menus=getattr(out.result.state,'_menus',())
+        if out.ours and len(menus)==len(out.ours) and all(menus):
+            return tuple((tuple(step.option_ids),menu) for step,menu in zip(out.ours,menus))
+    for out in outputs:
+        r=out.result
         if not r.playout:
-            yield o
-        elif r.candidate != -2 and not r.error:
-            alt = other.get(r.rollout)
-            if not alt or not o.ours or not alt.ours or o.ours[0].option_ids != alt.ours[0].option_ids:
+            yield out
+            continue
+        s=r.state
+        if not r.error and s and (s.winner or s.horizon_reached) and (line:=signature(out)):
+            scenario=getattr(s,'_scenario',None)
+            if scenario in (None,('passive',())) or not scenario[1]:
+                groups.setdefault(r.rollout,{}).setdefault(scenario,{})[r.candidate==-2]=out,line
+    eligible={}
+    for rollout, scenarios in groups.items():
+        matched={}
+        for scenario, samples in scenarios.items():
+            if len(samples)!=2:
                 continue
-            a, b = r.state, alt.result.state
-            if not a or not b or not (a.winner or a.horizon_reached) or not (b.winner or b.horizon_reached):
-                continue
-            if a.winner != b.winner:
-                continue
-            x, y = evaluate(a), evaluate(b)
-            if not a.winner:
-                object.__setattr__(a, '_sample_adjust', (y-x)/2)
-            log.info('AI V6.4: line=%d samples=%.0f/%.0f score=%.0f', r.rollout,x,y,evaluate(a))
-            yield o
+            (out,line),(alt,alt_line)=samples[False],samples[True]
+            a,b=out.result.state,alt.result.state
+            if line==alt_line and a.winner==b.winner:
+                x,y=evaluate(a),evaluate(b)
+                matched[scenario]=((x+y)/2,out,(y-x)/2)
+        if ('passive',()) in matched or None in matched:
+            eligible[rollout]=matched
+    if eligible:
+        shared=set.intersection(*(set(matched) for matched in eligible.values()))
+        for rollout,matched in sorted(eligible.items()):
+            cases=sorted(matched.keys() & shared or matched.keys() & {None,('passive',())},key=repr)
+            score,out,adjust=min((matched[k] for k in cases),key=lambda t:t[0])
+            if not out.result.state.winner:
+                object.__setattr__(out.result.state,'_sample_adjust',adjust)
+            log.info('AI: verified sample pair line=%d score=%.0f',rollout,score)
+            yield out

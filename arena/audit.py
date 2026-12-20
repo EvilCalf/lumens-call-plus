@@ -45,7 +45,7 @@ def flags(frames):
         tags = []
         if (f['turn']>1 and label=='End the turn' and f['active']==seat and
                 f['phase']=='main1' and turn not in attacks and
-                not any(rival['monsters']) and any(c and c[2]>0 and c[4]==1 for c in side['monsters']) and
+                not any(rival['monsters']) and any(c and c[2]>0 and c[4] in ('attack',1) for c in side['monsters']) and
                 any(name=='Enter the Battle Phase' for name,_ in f['scores'])):
             tags.append('passed_open_battle')
         following = frames[i+1] if i+1<len(frames) else None

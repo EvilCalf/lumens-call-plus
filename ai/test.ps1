@@ -4,8 +4,24 @@ Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 $testDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
 $env:LUMENS_TEST_INDEX = $testDir.FullName
 try {
-& .\python\python.exe -X utf8 -c "import sys,os,pathlib;sys.path.insert(0,'.');from lumens_zh.lua_traits import NAME,compile_index;(pathlib.Path(os.environ['LUMENS_TEST_INDEX'])/NAME).write_bytes(compile_index())"
-if ($LASTEXITCODE) { throw 'Index build failed' }
+& .\python\python.exe -B -X utf8 -c @'
+import os
+import sys
+from pathlib import Path
+sys.path.insert(0,'.')
+from lumens_zh import ai, lua_traits
+lab=Path(os.environ['LUMENS_TEST_INDEX'])
+data=ai.backup_path().read_bytes()
+assert ai.fingerprint(data)==ai.STOCK
+image=ai.build(data)
+slots=sorted(ai.slots(data),key=lambda s:s.start)
+assert len(data)==len(image)
+for start, end in zip([0]+[s.stop for s in slots],[s.start for s in slots]+[len(data)]):
+    assert data[start:end]==image[start:end]
+(lab/'plus.bin').write_bytes(image)
+(lab/lua_traits.NAME).write_bytes(lua_traits.compile_index())
+'@
+if ($LASTEXITCODE) { throw 'AI image or index build failed' }
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -22,10 +38,10 @@ $internal=(Resolve-Path ../app/resources/sidecar/_internal).Path
 [GamePy]::Py_Initialize()
 $status = [GamePy]::PyRun_SimpleString(@'
 
-import sys,os,marshal,zlib,types
-b=open("ai/build.py").read().split('with open("strong.tmp"')[0]
-exec(b.replace('with open("strategy.py"','with open("ai/strategy.py"').replace('original.tmp','../app/resources/sidecar/ygo-host.pre-ai.bak').replace('with open("hybrid.py"','with open("ai/hybrid.py"'))
-im=image
+import sys,os,marshal,zlib
+lab=bytes.fromhex('INDEX_HEX').decode()
+with open(os.path.join(lab,'plus.bin'),'rb') as f:
+ im=f.read()
 s=im.rindex(b'PYZ'+bytes(1))
 entries=dict(marshal.loads(im[s+int.from_bytes(im[s+8:s+12],'big'):]))
 internal=sys.path[1]
@@ -54,7 +70,7 @@ from ygo_ai.search.simulator import lua_index
 sys._MEIPASS=internal+'/missing-test-index'
 assert lua_index()=={}
 lua_index.cache_clear()
-sys._MEIPASS=bytes.fromhex('INDEX_HEX').decode()
+sys._MEIPASS=lab
 assert lua_index()
 sys._MEIPASS=internal
 print(m.RolloutTask,m._Rollout)
@@ -64,5 +80,6 @@ sys.stdout.flush()
 if ($status -ne 0) { throw 'AI regression failed' }
 } finally {
     Remove-Item -LiteralPath (Join-Path $testDir.FullName 'lumens-plus-effects-v6.json.z') -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $testDir.FullName 'plus.bin') -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $testDir.FullName
 }
