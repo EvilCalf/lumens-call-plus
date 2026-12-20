@@ -46,7 +46,7 @@ async def check_pool():
             if mode!='native':
                 sim.native=mode=='empty'
             start=time.monotonic()
-            sim._deadline=start+9.35
+            sim._deadline=start+m.DECISION_TIME_CAP_S
             results=await m._hybrid(sim,work,m.SearchBudget(time_cap_s=7.0))
             elapsed=round((time.monotonic()-start)*1000)
             completed=sum(m._complete(o) for o in results or ())

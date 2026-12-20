@@ -32,15 +32,17 @@ V65 = "3e5e8579060a96190c30680db3be57019a6062be71ab1d00e9c7d83b9a2630de"
 V651 = "83f8351439cc9cc8c50397a53aa1a3cc4ed15cd51aa029d0b028dc3871450532"
 V66 = "df947ac48c4152a7ba4a6d86221b35ae4d6074f3d0d6c51b6a31b2a1784afb5e"
 V661 = "c9ad43ea67a9ab5c0273fe63094940ce0b381f12130f03ea83d45618b4bcb828"
-PLUS = "d5de25a401ca16b7b7ee365a542264ce71ce6fd849143b9a4aa4ce164c21bb7d"
-LABEL = "V6.6.2"
+V662 = "d5de25a401ca16b7b7ee365a542264ce71ce6fd849143b9a4aa4ce164c21bb7d"
+V663 = "37c0e625d4b8223968819bc03f1d84f0cb0935aa8ecfa30a077d1156e99ec504"
+PLUS = "4032498204af6e794b097030ea14b377bcfd6cdd56c0eb8df7005e02aa495383"
+LABEL = "V6.6.4"
 # Installed builds whose AI modules match STOCK and pass ai/test.ps1 and arena/smoke.py.
 GAME_VERSIONS = ("0.2.2075", "0.2.2079")
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
             V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7",
             V58: "V5.8", V60: "V6.0", V61: "V6.1", V62: "V6.2", V63: "V6.3",
             V64: "V6.4", V65: "V6.5", V651: "V6.5.1", V66: "V6.6", V661: "V6.6.1",
-            PLUS: LABEL}
+            V662: "V6.6.2", V663: "V6.6.3", PLUS: LABEL}
 
 
 def slots(binary):
@@ -75,7 +77,7 @@ def status():
         value = fingerprint(host.HOST.read_bytes())
     except (OSError, KeyError, ValueError, EOFError):
         return "无法识别"
-    if value in (V60, V61, V62, V63, V64, V65, V651, V66, V661, PLUS) and not index_path().is_file():
+    if value in (V60, V61, V62, V63, V64, V65, V651, V66, V661, V662, V663, PLUS) and not index_path().is_file():
         return VERSIONS[value] + "（缺少效果索引，请选 A 修复）"
     return VERSIONS.get(value, "未支持的版本")
 

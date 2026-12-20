@@ -1,6 +1,6 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
 from dataclasses import replace
-from ygo_ai.search.simulator import lua_traits, response_value, confirm, lua_index
+from ygo_ai.search.simulator import DECISION_TIME_CAP_S, lua_traits, response_value, confirm, lua_index
 from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, paired, opening
 from ygo_host.duel.prompts import option_id
 
@@ -443,6 +443,10 @@ async def _sample_batch(group,results,run):
         results.extend(await run(second[i:i+8]))
 
 
+_native_width, _python_width, _spare_width = 12, 32, 3
+_native_batch = 32
+
+
 async def _hybrid(self, tasks, budget):
     mode = getattr(self, '_mode', 'break')
     explore = [t for t in tasks if t.playout and not t.forced]
@@ -465,13 +469,23 @@ async def _hybrid(self, tasks, budget):
         return [o for o in out or () if _complete(o) and tuple(o.responses)==tuple(task.forced)]
     spare=[]
     if explore and self.native:
-        limit = budget.model_copy(update=dict(time_cap_s=(deadline-started)*.30))
-        outputs = await self._run_native(explore, limit)
-        valid = [o for o in outputs or () if o.result.state and o.ours and not o.result.error]
+        # The host can discard a whole Rust batch on timeout. Keep completed
+        # batches and let extra work use only the remaining native allowance.
+        native_deadline=started+(deadline-started)*.30
+        valid=[]
+        for i in range(0,len(explore),_native_batch):
+            left=native_deadline-time.monotonic()
+            if left<.08:
+                break
+            limit=budget.model_copy(update=dict(time_cap_s=left))
+            outputs=await self._run_native(explore[i:i+_native_batch],limit)
+            if not outputs:
+                break
+            valid.extend(o for o in outputs if o.result.state and o.ours and not o.result.error)
         valid.sort(key=lambda o: _rank(o, mode), reverse=True)
         by_id = {t.rollout: t for t in explore}
-        # Reserve two slots for different openings that native scoring may
-        # underrate while the opponent's hand is hidden.
+        # Prefer different openings in the last slots, then backfill with
+        # same-opening routes if native did not return enough distinct ones.
         seen, openings, deferred, picks = set(), set(), [], []
         for output in valid:
             plan = tuple((tuple(s.option_ids), tuple(s.offered)) for s in output.ours)
@@ -479,25 +493,25 @@ async def _hybrid(self, tasks, budget):
                 continue
             seen.add(plan)
             task = replace(by_id[output.result.rollout], first_ids=plan)
-            if len(seen) > (4 if mode == 'build' else 6) and plan[0] in openings:
+            if len(seen) > _native_width - (6 if mode == 'build' else 4) and plan[0] in openings:
                 deferred.append(task)
                 continue
             openings.add(plan[0])
             picks.append(task)
-            if len(picks) == 8:
+            if len(picks) == _native_width:
                 break
-        shortlist=(picks + deferred)[:8]
+        shortlist=(picks + deferred)[:_native_width]
         review.extend(shortlist)
         used={t.rollout for t in shortlist}
-        spare=[t for t in explore if t.rollout not in used][:2] if seen else []
+        spare=[t for t in explore if t.rollout not in used][:_spare_width] if seen else []
         if not seen:
-            review.extend(explore[:8])
-        logger.info("AI V6.4: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
+            review.extend(explore[:_native_width])
+        logger.info("AI: Rust shortlist %d/%d mode=%s", len(shortlist), len(explore), mode)
     else:
-        picks=explore[:24]
+        picks=explore[:_python_width]
         if len(picks)>=6 and not any(t.first_ids for t in picks):
-            spare=picks[-2:]
-            picks=picks[:-2]
+            spare=picks[-_spare_width:]
+            picks=picks[:-_spare_width]
         review.extend(picks)
     remaining = deadline-time.monotonic()
     if remaining <= 0:
@@ -579,7 +593,7 @@ async def _verify_checked(self, playout, budget):
 
 async def _timed(self,request):
     if isinstance(self.simulator,ReplaySimulator):
-        self.simulator._deadline=time.monotonic()+9.35
+        self.simulator._deadline=time.monotonic()+DECISION_TIME_CAP_S
         self.simulator._forks=0
         self.simulator._replies=[]
         self.simulator._evidence=[]

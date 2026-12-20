@@ -1,8 +1,10 @@
 """Standalone simulation tests. Run via ai/test.ps1 with the game Python runtime."""
+import asyncio
 import json
 import sys
+import time
 import ygo_host.duel.simulator as m
-from ygo_ai.search.simulator import lua_index
+from ygo_ai.search.simulator import TIER_BUDGETS, lua_index
 from ygo_engine.config import DeckList,TeamConfig
 import ygo_engine.paths as paths
 manifest = json.loads((paths.Path(internal)/'ygo_res/manifest.json').read_text(encoding='utf8'))
@@ -380,11 +382,70 @@ async def partial(self,jobs,budget):
 
 m._base_run=partial
 try:
-    tasks=[m.replace(t,playout=False,first_ids=(),candidate=i,horizon='end_of_turn') for i in range(10)]
+    tasks=[m.replace(t,playout=False,first_ids=(),candidate=i,horizon='end_of_turn') for i in range(14)]
     try:
         m._hybrid(NS(native=False),tasks,m.SearchBudget(time_cap_s=1)).send(None)
     except StopIteration as completed:
-        assert chunks==[8,2] and [j.candidate for j in completed.value]==list(range(8))
+        assert chunks==[8,6] and [j.candidate for j in completed.value]==list(range(8))
+finally:
+    m._base_run=original_run
+
+# Check packaged defaults and routing independently of how fast workers are.
+assert TIER_BUDGETS and m.DECISION_TIME_CAP_S==20.0
+for preset in TIER_BUDGETS.values():
+    budget=m.SearchBudget(**preset)
+    assert (budget.max_candidates,budget.playouts,budget.rollouts_per_candidate,
+            budget.time_cap_s,budget.line_cap_s)==(14,192,2,19.15,19.95)
+
+
+async def read_deadline(self, request):
+    return self.simulator._deadline
+
+
+original_decide=m._decide
+m._decide=read_deadline
+try:
+    sim=m.ReplaySimulator.__new__(m.ReplaySimulator)
+    before=time.monotonic()
+    deadline=asyncio.run(m._timed(NS(simulator=sim),None))
+    assert before+20 <= deadline <= time.monotonic()+20
+finally:
+    m._decide=original_decide
+
+route_jobs=[m.replace(plans[0],rollout=i,first_ids=(),horizon='end_of_turn') for i in range(192)]
+native_outputs=[
+    NS(result=NS(rollout=i,state=m.SimState(ours=m.SideState(),theirs=m.SideState()),error=None),
+       ours=[NS(option_ids=['same' if i<10 else f'open{i}'],offered=[]),
+             NS(option_ids=[f'follow{i}'],offered=[])])
+    for i in range(16)
+]
+seen_jobs=[]
+
+
+async def collect(self,jobs,budget):
+    seen_jobs.extend(jobs)
+    return []
+
+m._base_run=collect
+try:
+    for enabled, outputs, indices in (
+        (True, native_outputs, [*range(6),*range(10,16)]),
+        (True, [], list(range(12))),
+        (False, [], list(range(29))),  # 32 routes, with 3 reserved for refinement.
+    ):
+        seen_jobs.clear()
+        native_batches=[]
+        async def native(jobs,budget):
+            native_batches.append(([j.rollout for j in jobs],budget.time_cap_s))
+            return outputs if len(native_batches)==1 else []
+        sim=NS(native=enabled,_mode='build',_run_native=native)
+        asyncio.run(m._hybrid(sim,route_jobs,m.SearchBudget(time_cap_s=1)))
+        assert [ids for ids,_ in native_batches]==(
+            [list(range(32)),list(range(32,64))] if outputs else [list(range(32))] if enabled else [])
+        if outputs:
+            assert 0<native_batches[1][1]<=native_batches[0][1]<=.30
+        assert [job.rollout for job in seen_jobs]==indices
+        assert all(bool(job.first_ids)==bool(outputs) for job in seen_jobs)
 finally:
     m._base_run=original_run
 

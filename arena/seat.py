@@ -281,7 +281,7 @@ class Match(m._Rollout):
             sim.native_sample=dict(calls=0,tasks=0,outputs=0,usable=0)
         sim.work_left = config.get('fixed_work') or 0
         before = time.monotonic()
-        sim._deadline = before + 9.35
+        sim._deadline = before + getattr(m,'DECISION_TIME_CAP_S',9.35)
         measurement = None
         if config.get('profile'):
             profile = dict(stack=[],ns={},counts={})
