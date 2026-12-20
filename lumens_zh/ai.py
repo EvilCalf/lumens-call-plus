@@ -31,6 +31,8 @@ V64 = "be0f49640603e6b1e28e63c6d82afb6e64290641410edfb1b4d20d6e8ab9f67c"
 V65 = "3e5e8579060a96190c30680db3be57019a6062be71ab1d00e9c7d83b9a2630de"
 PLUS = "83f8351439cc9cc8c50397a53aa1a3cc4ed15cd51aa029d0b028dc3871450532"
 LABEL = "V6.5.1"
+# Installed builds whose AI modules match STOCK and pass ai/test.ps1 and arena/smoke.py.
+GAME_VERSIONS = ("0.2.2075", "0.2.2079")
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
             V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7",
             V58: "V5.8", V60: "V6.0", V61: "V6.1", V62: "V6.2", V63: "V6.3",
@@ -50,6 +52,14 @@ def slots(binary):
 
 def fingerprint(binary):
     return hashlib.sha256(b"".join(binary[s] for s in slots(binary))).hexdigest()
+
+
+def backup_path():
+    # The six AI modules are identical in every supported build, so one stock copy serves all of them.
+    # Game updates replace the sidecar folder, so a backup there always matches the installed build.
+    current = host.HOST.with_name("ygo-host.pre-ai.bak")
+    legacy = host.HOST.with_name("ygo-host.pre-ai-2075.bak")
+    return legacy if legacy.exists() and not current.exists() else current
 
 
 def index_path():
@@ -107,7 +117,7 @@ def change(enable):
     if not enable and version == STOCK:
         index.unlink(missing_ok=True)
         return
-    backup = host.HOST.with_name("ygo-host.pre-ai-2075.bak")
+    backup = backup_path()
     if not backup.exists() and version == STOCK:
         host._atomic(backup, current)
     original = backup.read_bytes()

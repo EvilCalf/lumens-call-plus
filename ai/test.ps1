@@ -1,4 +1,4 @@
-# Run in a fresh PowerShell process. Requires the 0.2.2075 portable data and AI backup.
+# Run in a fresh PowerShell process. Requires the installed game data and its stock AI backup (ygo-host.pre-ai.bak).
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 $testDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
@@ -24,7 +24,7 @@ $status = [GamePy]::PyRun_SimpleString(@'
 
 import sys,os,marshal,zlib,types
 b=open("ai/build.py").read().split('with open("strong.tmp"')[0]
-exec(b.replace('with open("strategy.py"','with open("ai/strategy.py"').replace('original.tmp','../app/resources/sidecar/ygo-host.pre-ai-2075.bak').replace('with open("hybrid.py"','with open("ai/hybrid.py"'))
+exec(b.replace('with open("strategy.py"','with open("ai/strategy.py"').replace('original.tmp','../app/resources/sidecar/ygo-host.pre-ai.bak').replace('with open("hybrid.py"','with open("ai/hybrid.py"'))
 im=image
 s=im.rindex(b'PYZ'+bytes(1))
 entries=dict(marshal.loads(im[s+int.from_bytes(im[s+8:s+12],'big'):]))

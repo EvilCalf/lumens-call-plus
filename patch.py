@@ -760,8 +760,8 @@ def change_ai(enable, both=False):
         _say("请完全关闭游戏后再操作。")
         return False
     game = Game()
-    if enable and (game.version != "0.2.2075" or game.host_pkg is not None):
-        _say("强化 AI 仅适配 0.2.2075 安装版主机。可单独选择汉化。")
+    if enable and (game.version not in ai.GAME_VERSIONS or game.host_pkg is not None):
+        _say(f"强化 AI 仅适配 {' / '.join(ai.GAME_VERSIONS)} 安装版主机。可单独选择汉化。")
         return False
     if both and enable and not game.roots:
         _say("请先启动游戏一次并关闭，以生成汉化资源。")

@@ -11,12 +11,12 @@ INTERNAL = ai.host.HOST.parent / '_internal'
 
 
 def prepare(folder):
-    original = ai.host.HOST.with_name('ygo-host.pre-ai-2075.bak')
+    original = ai.backup_path()
     if not original.exists():
         original = ai.host.HOST
     data = original.read_bytes()
     if ai.fingerprint(data) != ai.STOCK:
-        raise ValueError('缺少匹配的 0.2.2075 原版 AI 文件')
+        raise ValueError('缺少匹配的原版 AI 文件')
     (folder/'original.bin').write_bytes(data)
     (folder/'plus.bin').write_bytes(ai.build(data))
     (folder/lua_traits.NAME).write_bytes(lua_traits.compile_index())

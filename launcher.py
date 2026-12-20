@@ -76,7 +76,7 @@ def main():
     import patch
     info = patch.Game()
     print(f"游戏目录：{game}\n游戏版本：{info.version}")
-    if info.version != "0.2.2075":
+    if info.version not in patch.ai.GAME_VERSIONS:
         print("此版本尚未验证，请先备份游戏文件。")
     if not info.roots:
         print("未找到运行资源，请先启动一次游戏再关闭。")
