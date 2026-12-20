@@ -107,6 +107,18 @@ def classify(code, text, fast):
     return (stop, armor, recycle, int(cost[1]) if cost else 0,
             'discard 1 card' in text, once, starter, revive, lock, equipped)
 
+def opening(opts,scores,db):
+    # Don't bury a usable engine under backrow on turn one.
+    active={c for o in opts.values() if o.kind=='activate' and o.details.get('card_type')=='spell'
+            and (c:=o.details.get('code')) and any('CATEGORY_SEARCH' in r[16] or
+            'CATEGORY_SPECIAL_SUMMON' in r[16] for r in db().get(str(c),()))}
+    if active:
+        for i,o in opts.items():
+            if o.details.get('code') in active:
+                scores[i]+=600 if o.kind=='activate' else -1200
+            if o.kind=='to_end':
+                scores[i]-=600
+
 def paired(outputs, log):
     # Keep the original trace for verification. Never convert a speculative
     # second draw into a winning line or replay it against the first deck.
@@ -128,5 +140,5 @@ def paired(outputs, log):
             x, y = evaluate(a), evaluate(b)
             if not a.winner:
                 object.__setattr__(a, '_sample_adjust', (y-x)/2)
-            log.info('AI V6.2: line=%d samples=%.0f/%.0f score=%.0f', r.rollout,x,y,evaluate(a))
+            log.info('AI V6.3: line=%d samples=%.0f/%.0f score=%.0f', r.rollout,x,y,evaluate(a))
             yield o

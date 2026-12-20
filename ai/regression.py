@@ -199,8 +199,35 @@ for i in range(2):
     assert st.winner is None and st.horizon_reached
     assert hasattr(st,'_forecast') == (i==0)
     if i == 0:
-        assert st._forecast == 1500
+        assert st._forecast == 150
+        assert st._next == 'us'
     assert not any('Attack with' in x for x in o.result.line)
+states = [NS(_pressure=0, theirs='same', _next='us', _forecast=150, _tactics=400) for _ in range(4)]
+m.confirm(states)
+assert states[0]._forecast == 150
+states[0]._pressure = 300
+states[1]._next = None
+m.confirm(states)
+assert states[0]._forecast == 150
+states[1]._next = 'us'
+m.confirm(states)
+assert all(s._forecast == 900 and s._tactics == 1150 for s in states)
+
+def spell(kind):
+    return NS(kind=kind,details={'code':73628505,'card_type':'spell'})
+opts = {0:spell('activate'),1:spell('sset'),2:NS(kind='to_end',details={})}
+scores = dict.fromkeys(opts,0)
+m.opening(opts,scores,lua_index)
+assert scores[0] > 0 > scores[2] > scores[1]
+enemy = dict(team=0, monsters=[None]*5, spell_traps=[None]*5)
+window = NS(turn=1,view=dict(viewer='ai',sides=[enemy]))
+effect = NS(label='Lusterrex: Negate effect',details={'code':57450198})
+assert m.self_hit(window,effect,m._team)
+effect.label='Lusterrex: Attach'
+assert not m.self_hit(window,effect,m._team)
+effect.label='Lusterrex: Negate effect'
+enemy['monsters'][0]={'uid':'other'}
+assert not m.self_hit(window,effect,m._team)
 c=NS(type=131074,code=69540484,alias=0,status=0,position=5)
 d=NS(type=131074,code=2000000514,alias=69540484,status=0,position=5)
 assert [m._space_cost([c,d],set(range(2,i+2))) for i in range(4)] == [530,680,980,1630]

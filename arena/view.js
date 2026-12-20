@@ -47,7 +47,7 @@ function setup(i,catalog){
   for(const [id,name,n,x] of catalog)deck.add(new Option(name+' · '+n+' / '+x,id))
   deck.value=i?'blue_eyes':'red_eyes_beatdown'
   if(!deck.value)deck.selectedIndex=i
-  ai.add(new Option('V6.2 强化 AI','plus'));ai.add(new Option('原版 CPU','original'))
+  ai.add(new Option('V6.3 强化 AI','plus'));ai.add(new Option('原版 CPU','original'))
   ai.selectedIndex=i
   file.onchange=async()=>{
     try{

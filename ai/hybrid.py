@@ -1,7 +1,7 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
 from dataclasses import replace
-from ygo_ai.search.simulator import lua_traits, response_value, response_delta
-from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, classify, paired
+from ygo_ai.search.simulator import lua_traits, response_value, response_delta, confirm, lua_index
+from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, classify, paired, opening
 
 _base_pick = _Rollout._pick
 _base_init = _Rollout.__init__
@@ -135,6 +135,7 @@ def _robust(outputs):
     for group in groups.values():
         good = [o for o in group if not o.result.error and o.result.state is not None]
         done = [o for o in good if o.result.state.winner is not None or o.result.state.horizon_reached]
+        confirm([o.result.state for o in done])
         if len(done) > 1:
             scores = [evaluate(o.result.state) for o in done]
             compared += 1
@@ -143,7 +144,7 @@ def _robust(outputs):
         else:
             chosen.append((done or good or group)[0])
     pressure = [getattr(o.result.state, '_pressure', 0) for o in chosen]
-    logger.info("AI V6.2: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
+    logger.info("AI V6.3: Python outputs=%d tasks=%d compared=%d different=%d forecasts=%d pressure=%d..%d mode=%s",
                 len(outputs), len(groups), compared, changed,
                 sum(hasattr(o.result.state, '_forecast') for o in outputs), min(pressure), max(pressure),
                 next((o.result.state._mode for o in chosen if hasattr(o.result.state, '_mode')), '-'))
@@ -180,7 +181,7 @@ async def _hybrid(self, tasks, budget):
         review.extend((picks + deferred)[:8])
         if not seen:
             review.extend(explore[:8])
-        logger.info("AI V6.2: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
+        logger.info("AI V6.3: Rust shortlist %d/%d mode=%s", min(8, len(seen)), len(explore), mode)
     else:
         review.extend(explore[:24])
     remaining = budget.time_cap_s - (time.monotonic() - started)
@@ -254,7 +255,7 @@ def _zone_state(self):
         own = _mobility(self._freedom[self.team]) if hasattr(self, '_checkpoint') else 0
         object.__setattr__(state, '_pressure', pressure)
         object.__setattr__(state, '_mode', self._mode)
-        object.__setattr__(state, '_tactics', edge + own - pressure * PROFILES[self._mode][7])
+        object.__setattr__(state, '_tactics', edge + own - pressure * PROFILES[self._mode][7]+getattr(self,'_ready',0))
     return state
 
 
@@ -286,6 +287,8 @@ def _conserve(self, request, options, scores, wins, results):
                if len(ids) == 1 and ids[0] in opts and i in scores and i not in wins}
     skip = next((i for i, o in singles.items() if o.kind == 'pass'), None)
     passed = scores[skip] if skip is not None else None
+    if request.kind=='idle' and request.turn==1:
+        opening(singles,scores,lua_index)
     for i, o in singles.items():
         if o.id in duplicates:
             # Discourage deploying the redundant copy now, even if another
@@ -297,14 +300,16 @@ def _conserve(self, request, options, scores, wins, results):
             scores[i] -= 1250 if ready and duplicates[o.id] == 69540484 else 160
             if o.kind in ("sset", "set"):
                 scores[i] -= 480  # face-down copies escape the face-up penalty
-            logger.info('AI V6.2: redundant backrow %s', o.label)
+            logger.info('AI V6.3: redundant backrow %s', o.label)
+        elif o.kind=='activate' and self_hit(request,o,_team):
+            scores[i]-=2500
         elif passed is not None and o.kind == 'activate':
             if _waste(request, o):
                 scores[i] -= 900
             elif (bias:=response_value(request,o,_team)):
                 bias=response_delta(results,i,skip,bias)
                 scores[i]+=bias
-                logger.info('AI V6.2: response %s %+d gap=%.0f',o.label,bias,scores[i]-passed)
+                logger.info('AI V6.3: response %s %+d gap=%.0f',o.label,bias,scores[i]-passed)
             elif spends_card(o, request.view) and scores[i] >= passed:
                 scores[i] -= 80 if 'negate' in (o.details.get('text') or '').lower() else 2
 
@@ -389,10 +394,11 @@ def _spent_target(request):
                 data.type & (CardType.CONTINUOUS | CardType.EQUIP | CardType.FIELD | CardType.PENDULUM))
 
 
+from ygo_host.duel.sim_opponent import self_hit
 def _waste(request, o):
     if request.kind != 'chain' or not request.view or o.kind != 'activate':
         return False
-    return o.details.get('code') in (5318639, 43898403) and _spent_target(request)
+    return self_hit(request,o,_team) or o.details.get('code') in (5318639, 43898403) and _spent_target(request)
 
 
 # Preserve the original checkpoint for verification. A second AI turn is
@@ -434,9 +440,8 @@ def _forecast(self):
         # Avoid crediting speculative next-turn wins as immediate lethal.
         # Discount nonterminal swing so routine card spending cannot erase
         # the value of surviving the opponent's actual turn.
-        bonus = max(-1500, min(1500, round(delta * PROFILES[self._mode][8])))
-        if future.winner in ('us', 'them'):
-            bonus = 1500 if future.winner == 'us' else -1500
+        bonus = max(-150, min(150, round(delta * PROFILES[self._mode][8])))
+        object.__setattr__(state, '_next', future.winner)
         object.__setattr__(state, '_tactics', getattr(state, '_tactics', 0) + bonus)
         object.__setattr__(state, '_forecast', bonus)
     result = out.result.model_copy(update=dict(state=state, line=out.result.line[:n]))
@@ -458,7 +463,7 @@ def _fallback(code):
                     data and data.type & (CardType.TRAP | CardType.QUICKPLAY))
 
 
-def _potential(self, team, side):
+def _potential(self, team, side, ready=False):
     profile = PROFILES[self._mode]
     seen, reserves, stops = set(), set(), []
     locks = set()
@@ -520,6 +525,8 @@ def _potential(self, team, side):
         if points >= 1000 and locks - {code}:
             covered = True
         count += 1
+    if ready:
+        return min(800,round(total*.45)+400*bool(locks))
     if covered:
         armor_total += 220
     return round(total * profile[4] + armor_total * profile[5] + recovery * profile[6])
@@ -618,6 +625,8 @@ def _exposed(self):
     _end_v57(self)
     if self._mode != 'build' or hasattr(self, '_checkpoint'):
         return
+    side=SideState(hand=sum(map(bool,self._zone(self.team,Location.HAND))),lp=self._lp(self.team))
+    self._ready=_potential(self,self.team,side,True)
     threats = [c.attack for c in self._zone(1-self.team, Location.HAND)
                if c and c.type & CardType.MONSTER and 0 < c.level <= 4]
     weak = [c.attack for c in self._zone(self.team, Location.MZONE)

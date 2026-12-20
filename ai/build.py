@@ -23,7 +23,7 @@ def patch(key, source):
     original = marshal.loads(zlib.decompress(image[pos:pos+size]))
     # Reclaim the module docstring so the archive offsets stay valid.
     original = original.replace(co_consts=("",) + original.co_consts[1:])
-    if key in ("ygo_host.duel.simulator", "ygo_ai.search.evaluate", "ygo_ai.search.simulator"):
+    if key in ("ygo_host.duel.simulator", "ygo_ai.search.evaluate", "ygo_ai.search.simulator","ygo_host.duel.sim_opponent"):
         original = compact(original)
     wrapper = compile('exec("ORIGINAL")\n' + source, original.co_filename, "exec")
     wrapper = wrapper.replace(co_consts=tuple(
@@ -52,10 +52,10 @@ def lua_index():
         if not isinstance(threats,dict) or not db or any(len(r)!=17 for rows in db.values() for r in rows):
             raise ValueError
         lua_index.threats = threats
-        log.info('AI V6.2: Lua index %d cards',len(db))
+        log.info('AI V6.3: Lua index %d cards',len(db))
         return db
     except (OSError, ValueError, TypeError, zlib.error, AttributeError, IndexError):
-        log.warning('AI V6.2: no Lua index, using text')
+        log.warning('AI V6.3: no Lua index, using text')
         lua_index.threats = {}
         return {}
 
@@ -72,6 +72,16 @@ def response_value(request,o,team):
         return 0
     value=lua_index.threats.get(str(card.get('base_code') or card.get('code')),0)
     return value if type(value)==int and -240<=value<=180 else 0
+
+def confirm(states):
+    # Distinct opponent outcomes, not multiple scripts replaying the same board.
+    if len(states)<3 or len({(s._pressure,str(s.theirs)) for s in states if hasattr(s,'_pressure')})<2:
+        return
+    for winner,value in [('us',900),('them',-900)]:
+        if all(getattr(s,'_next',None)==winner for s in states):
+            for s in states:
+                object.__setattr__(s,'_tactics',s._tactics+value-s._forecast)
+                object.__setattr__(s,'_forecast',value)
 
 def response_delta(results,play,skip,bias):
     # Compare only completed continuations using the same rollout seeds.
@@ -99,7 +109,7 @@ def lua_traits(code, zone, materials, hand, lp):
 ''')
 
 with open("strategy.py", encoding="utf8") as stream:
-    strategy = "".join(line for line in stream if not line.lstrip().startswith("#"))
+    strategy = "".join(line for line in stream if line.strip() and not line.lstrip().startswith("#"))
 compile(strategy, "strategy.py", "exec")
 patch("ygo_ai.search.evaluate", "exec(" + repr(strategy) + ")")
 
@@ -121,11 +131,15 @@ def _idle_hand(self,p,default):
                 return o.index
     return pick
 PublicOpponent._idle = _idle_hand
+def self_hit(r,o,team):
+    v=r.view
+    return r.turn==1 and o.details.get('code') in (57450198,85252081,57031794) and (': Negate' in o.label or ': Destroy' in o.label) and not any(
+        any(s['monsters']+s['spell_traps']) or s.get('field_spell') for s in v['sides'] if s['team']!=team(v['viewer']))
 ''')
 
 with open("hybrid.py", encoding="utf8") as stream:
     # The wrapper stores this source verbatim inside a fixed-size archive slot.
-    source = "".join(line for line in stream if not line.lstrip().startswith("#"))
+    source = "".join(line for line in stream if line.strip() and not line.lstrip().startswith("#"))
 compile(source, "hybrid.py", "exec")
 patch("ygo_host.duel.simulator", "exec(" + repr(source) + ")")
 
