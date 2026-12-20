@@ -21,6 +21,7 @@ if __name__ == '__main__':
     os.environ['LUMENS_ZH_GAME'] = str(game)
 
 from arena.engine import Duel, prepare
+from arena.art import ArtCache
 from lumens_zh.paths import Game, DATA_DIR, ROOT
 
 
@@ -43,18 +44,16 @@ class Arena:
         self.names.setdefault('Blue-Eyes','青眼白龙')
         self.decks = {d['id']:d for d in load(Game().tree/'content/game/enemy_decks.json')}
         self.cards = {}
+        aliases = {}
         for path in [*Game().card_db_dir.glob('*.cdb'),ROOT/'data/zh-cards.cdb']:
             db = sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
             try:
+                aliases.update(db.execute('select id,alias from datas where alias>0 and alias!=id'))
                 for code,name,desc in db.execute('select id,name,desc from texts'):
                     self.cards[code] = [name,desc or '']
             finally:
                 db.close()
-        self.art = {}
-        for size in ('cropped','small','full'):
-            for path in (DATA_DIR/'images'/size).glob('*.jpg'):
-                if path.stem.isdecimal():
-                    self.art[int(path.stem)] = path
+        self.art = ArtCache(DATA_DIR/'images',aliases)
 
     def catalog(self):
         return [[i,self.names.get(d['name'],d['name']),len(d['main']),len(d['extra'])]
@@ -155,8 +154,9 @@ class Arena:
                      for k in ('hand','monsters','spells','grave','banished','extraCards')
                      for c in side.get(k,[]) if c and c[0]}
             codes.update(s['field'][0] for f in frames for s in f['sides'] if s['field'])
+            self.art.allowed.update(c for c in codes if c in self.cards)
             return dict(id=self.id, match=self.match, running=self.running, message=self.message, games=games, frames=frames,
-                        cards={c:[*self.cards.get(c,['','']),c in self.art] for c in codes})
+                        cards={c:[*self.cards.get(c,['','']),bool(self.art.path(c))] for c in codes})
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -198,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,KeyError):
                 return self.reply({},status=400)
         if path.startswith('art/') and path[4:].isdigit() and len(path)<16:
-            file = a.art.get(int(path[4:]))
+            file = a.art.path(int(path[4:]))
             if file and file.exists():
                 return self.reply(file.read_bytes(),'image/jpeg')
         self.reply({},status=404)
@@ -212,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<size<=32768:
                 raise ValueError('请求长度无效')
             body = json.loads(self.rfile.read(size))
+            if path=='art':
+                return self.reply(dict(status=self.server.arena.art.ensure(body['code'])))
             if path=='start':
                 return self.reply(dict(id=self.server.arena.start(body)))
             if path=='stop':

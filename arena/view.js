@@ -69,10 +69,53 @@ function readTeams(){
   teams=players.map((_,i)=>[$('deck'+i).selectedOptions[0].text.split(' · ')[0],$('ai'+i).selectedOptions[0].text])
   maxLP=+$('lp').value
 }
+const pending=new Set(), loading=new Set(), retry=new Map()
+function insertArt(box,code){
+  if(box.querySelector('img'))return
+  const img=el('img')
+  img.alt=cards[code]?.[0]||''
+  img.src='art/'+code
+  img.onerror=()=>img.remove()
+  box.prepend(img)
+}
+function requestArt(box,code){
+  if(!code||!cards[code])return
+  box.dataset.card=code
+  if(cards[code][2])return insertArt(box,code)
+  if(!$('art').checked||loading.has(code)||Date.now()<(retry.get(code)||0))return
+  pending.add(code)
+  pump()
+}
+async function pump(){
+  if(loading.size>=2||!pending.size||!$('art').checked)return
+  const code=pending.values().next().value
+  pending.delete(code);loading.add(code)
+  $('artStatus').textContent='下载中'
+  let status='retry'
+  try{status=(await api('art',{code})).status}catch{}
+  if(status==='ready'){
+    cards[code][2]=true
+    for(const box of document.querySelectorAll('[data-card="'+code+'"]'))insertArt(box,code)
+  }else{
+    retry.set(code,status==='retry'?Date.now()+31000:Infinity)
+    if(status==='retry')setTimeout(()=>{
+      const visible=document.querySelector('[data-card="'+code+'"]')
+      if(visible)requestArt(visible,code)
+    },32000)
+  }
+  loading.delete(code)
+  if(!loading.size)$('artStatus').textContent=status==='retry'?'稍后重试':''
+  pump()
+}
+$('art').onchange=()=>{
+  if(!$('art').checked){pending.clear();$('artStatus').textContent='';return}
+  for(const box of document.querySelectorAll('[data-card]'))requestArt(box,+box.dataset.card)
+}
 function showCard(c){
-  const [name,desc,image]=cards[c[0]]||[]
+  const [name,desc]=cards[c[0]]||[]
   const p=$('info');p.replaceChildren()
-  if(image){const img=el('img');img.src='art/'+c[0];p.append(img)}
+  delete p.dataset.card
+  requestArt(p,c[0])
   p.append(el('h2','',name||c[1]),el('p','',c[1]+' · '+c[0]),el('div','',desc||'暂无卡片说明'))
   if(!$('detail').open)$('detail').showModal()
 }
@@ -80,9 +123,7 @@ function tile(c,small=false){
   const name=cards[c[0]]?.[0]||c[1]||'未知卡'
   const b=el('button','card'+(!small&&c[4]?.includes('defense')?' def':''),name)
   b.title=name;b.onclick=()=>showCard(c)
-  if(cards[c[0]]?.[2]){
-    const img=el('img');img.alt=name;img.src='art/'+c[0];img.onerror=()=>img.remove();b.append(img)
-  }
+  requestArt(b,c[0])
   if(!small&&c[2]!=null)b.append(el('em','',c[2]+' / '+(c[3]??'–')))
   const flags=[c[5]?'盖放':'',c[6]?'×'+c[6]:'',c[7]?'无效':''].filter(Boolean)
   if(flags.length)b.append(el('i','',flags.join(' ')))
@@ -97,7 +138,7 @@ function pile(title,n,list){
   const box=el(list?.length?'button':'div','pile',title)
   box.append(el('b','',n))
   if(list?.length)box.onclick=()=>{
-    const p=$('info');p.replaceChildren(el('h2','',title))
+    const p=$('info');delete p.dataset.card;p.replaceChildren(el('h2','',title))
     for(const c of list.filter(Boolean))p.append(tile(c))
     $('detail').showModal()
   }
