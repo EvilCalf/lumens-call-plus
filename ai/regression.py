@@ -45,9 +45,9 @@ for beast, layer in m._named_material.items():
     right=m._traits(beast,m.Location.MZONE,1,overlay=(layer,))
     assert wrong[0]==0 and right[0]>0 and not right[8],(beast,wrong,right)
 
-def game(player,enemy,key,lp=8000,first=1):
+def game(player,enemy,key,lp=8000,first=1,extra=()):
     a=TeamConfig(duelists=(DeckList(main=(46986414,)*18+tuple(player)),),starting_lp=lp)
-    b=TeamConfig(duelists=(DeckList(main=(46986414,)*18+tuple(enemy)),))
+    b=TeamConfig(duelists=(DeckList(main=(46986414,)*18+tuple(enemy),extra=tuple(extra)),))
     config=m.DuelConfig(teams=(a,b),first_team=first,shuffle_decks=False)
     setup=m.SeatSetup(dict(p1='Human',ai='CPU'),(lp,lp),8000,solo='p1')
     return m.RolloutTask(key,config,setup,'ai',(),b'',m.RolloutPolicy(),0,playout=True)
@@ -626,6 +626,81 @@ async def test_replay_gate():
         m._verify,m._adopt=verify,adopt
 
 m.run_now(test_replay_gate())
+
+# A low-scoring normal summon can still expose a multi-step engine route.
+galaxy=game([], [98881931,63223260,89132148,50930991,97617181,93717133],
+            'galaxy-continuation',extra=(28150174,))
+p=w.snapshot(galaxy).pending.prompt
+sat=next(o for o in p.options if o.kind=='summon' and o.card.code==63223260)
+sat_id=m.option_id(sat.index)
+ordinary=m.replace(galaxy,first=p.encode(sat.index),first_ids=(sat_id,),
+                   playout=False,candidate=0,opponent='build:passive',horizon='next_turn')
+base=w.rollout(ordinary)
+assert m._complete(base) and base.result.state._root_step[0]==(sat_id,)
+spare=m.replace(galaxy,rollout=11,candidate=-1,horizon='next_turn')
+
+
+async def galaxy_branches(jobs):
+    return [w.rollout(t) for t in jobs]
+
+
+extended=m.run_now(m._guided_extensions(NS(),[ordinary],[spare],[base],[base],[],
+                                         'build',galaxy_branches))
+routes=list(m.paired(extended,m.logger))
+assert routes and tuple(routes[0].ours[0].option_ids)==(sat_id,), (routes,[x.result for x in extended])
+assert any('Photon Advancer' in x for x in routes[0].result.line)
+assert any('Photon Papilloperative' in x for x in routes[0].result.line),routes[0].result.line
+
+# Copying an observed score by itself is not evidence that a different
+# continuation survived. Require both matching draws and an identical plan.
+tail=('idle',1,'main2',(('o5','activate',0,0,0,None),('o9','end_turn',0,0,0,None)))
+root=('idle',1,'main1',(('o0','to_battle',0,0,0,None),))
+loss=result(0,0,counter,1,'them')
+loss.ours=[NS(option_ids=['o5'],offered=['Activate','End the turn'])]
+object.__setattr__(loss.result.state,'_root_step',(('o0',),('Enter the Battle Phase',),root))
+object.__setattr__(loss.result.state,'_menus',(tail,))
+assert m._continuation(loss)[-1][0]==('o9',)
+light=line_result(-1,('o8','o7'))
+other=line_result(-2,('o8','o7'))
+assert m._surviving_pair([light,other],same,9)
+assert not m._surviving_pair([light],same,9)
+assert not m._surviving_pair([light,line_result(-2,('o8','o4'))],same,9)
+assert not m._surviving_pair([light,line_result(-2,('o8','o7'),counter)],same,9)
+object.__setattr__(other.result.state,'winner','them')
+assert not m._surviving_pair([light,other],same,9)
+
+
+async def retry_loss(missing=False):
+    sim=NS(_rescue_routes=[])
+    pending=[]
+    primary=result(0,50,same)
+    explicit=result(0,0,('passive',(ka,)),0,'them')
+
+    async def run(jobs):
+        out=[]
+        for job in jobs:
+            mode,policy=job.opponent.split(':')
+            forced=tuple(mode.split('/')[1:])
+            scenario=policy,forced
+            pending.append((job.candidate,job.rollout,scenario))
+            assert job.first_ids[-1][0]==('o9',) and job.playout and not job.first
+            if missing and forced and job.candidate==-2:
+                continue
+            trial=line_result(job.candidate,('o0','o9'),scenario)
+            trial.result.rollout=job.rollout
+            out.append(trial)
+        return out
+
+    task=m.replace(ordinary,first_ids=('o0',))
+    await m._guided_extensions(sim,[task],[],[primary,loss],[loss],[{0:explicit}],'break',run)
+    assert {s for _,_,s in pending}=={same,counter,('passive',(ka,))}
+    assert {k for k,_,_ in pending}=={-1,-2} and {i for _,i,_ in pending}=={0}
+    assert bool(sim._rescue_routes) is not missing
+    assert loss.result.state.winner==explicit.result.state.winner=='them'
+
+
+m.run_now(retry_loss())
+m.run_now(retry_loss(missing=True))
 
 # On an empty field, prioritize a complete handoff comparison without adding
 # jobs or treating an unfinished or differently sampled branch as survival.

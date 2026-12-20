@@ -28,9 +28,19 @@ def _rank(output, mode):
 
 def _menu(request, prompt):
     raw = {option_id(o.index): o for o in prompt.options}
+    hand = {}
+    for r in raw.values():
+        c=r.card
+        if c and c.location==Location.HAND and c.code:
+            hand.setdefault((c.controller,c.code),set()).add(c.sequence)
+    def signature(c):
+        # A hand shuffle can resequence a unique offered card without changing
+        # the action. Keep coordinates when identical copies are offered.
+        seq=-1 if len(hand.get((c.controller,c.code),()))==1 and c.location==Location.HAND else c.sequence
+        return c.code,c.controller,c.location,seq,c.position
     return (request.kind, request.turn, request.phase, tuple(
         (o.id, o.kind, r.description, r.value, r.param,
-         (c.code, c.controller, c.location, c.sequence, c.position) if c else None)
+         signature(c) if c else None)
         for o in request.options if (r := raw.get(o.id)) is not None
         for c in (r.card,)))
 
@@ -54,6 +64,12 @@ def _guided_pick(self, request):
         if matches and ids and set(ids).issubset(o.id for o in request.options):
             return list(ids), None
         self._miss = True
+    if (self._develop and not self._miss and index >= len(plan) and request.phase=='main1'
+            and request.kind=='idle' and self.turn_team==self.team and not hasattr(self,'_checkpoint')):
+        choice=max(menu[-1],key=_engine_rank,default=None)
+        if choice and _engine_rank(choice):
+            self._develop-=1
+            return [choice[0]],None
     if request.kind == 'chain' and len(request.options) == 1 and request.options[0].kind == 'pass':
         return [request.options[0].id], None
     if request.kind=='chain' and self.task.playout and not self.task.forced and not self._trial%2:
@@ -89,6 +105,11 @@ def _init_v5(self, worker, task, *args, **kwargs):
     self._replies_available=None
     self._menus=[]
     self._miss=False
+    self._trace=[]
+    self._terminal=None
+    self._root_step=()
+    policy,_,extension=policy.partition('+')
+    self._develop=4 if extension=='engine' else 0
     if policy:
         task = replace(task, opponent=policy)
     self._trial = int(task.candidate == -2) if task.playout and policy else task.rollout
@@ -364,6 +385,128 @@ def _strict_line(o):
     return ()
 
 
+def _engine_rank(option):
+    _,kind,_,_,_,card=option
+    if kind=='spsummon':
+        return 4
+    if kind=='activate' and card:
+        cats=[r[16] for r in lua_index().get(str(card[0]),()) if r[0]&card[2]]
+        if any('CATEGORY_SEARCH' in c or 'CATEGORY_SPECIAL_SUMMON' in c for c in cats):
+            return 5
+        if any('CATEGORY_EQUIP' in c for c in cats):
+            return 2
+    return 0
+
+
+def _continuation(o, develop=False):
+    root=getattr(o.result.state,'_root_step',())
+    steps=_strict_line(o)
+    if not root or not steps:
+        return ()
+    forks=[]
+    for j,(ids,labels,menu) in enumerate(steps[:15]):
+        if (len(ids)!=1 or menu[1]!=root[-1][1] or menu[0] not in ('idle','battle')
+                or menu[2] not in ('main1','battle','main2')):
+            continue
+        current=next((x for x in menu[-1] if x[0]==ids[0]),None)
+        if not current:
+            continue
+        for opt in menu[-1]:
+            if opt[0]==ids[0]:
+                continue
+            if develop:
+                score=_engine_rank(opt)
+                if menu[2]!='main1' or not score or _engine_rank(current)>=score:
+                    continue
+            elif current[1]=='activate' and opt[1]=='end_turn':
+                score=8 if menu[2]=='main2' else 4
+            elif opt[1]=='attack':
+                score=6
+            elif opt[1] in ('activate','spsummon'):
+                score=2
+            else:
+                continue
+            forks.append((-score,j,opt[0],labels,menu))
+    if not forks:
+        return ()
+    _,j,alt,labels,menu=min(forks)
+    return (root,*steps[:j],((alt,),labels,menu))
+
+
+def _diagnose_losses(self, selected):
+    for o in selected:
+        if not _complete(o) or o.result.state.winner!='them':
+            continue
+        r=o.result
+        logger.info('AI: sampled loss request=%s root=%s draw=%d scenario=%s terminal=%s ours=%s events=%s',
+                    getattr(self,'_diagnostic_id',None),
+                    (getattr(r.state,'_root_step',()) or (r.candidate,))[0],r.rollout,
+                    _scenario(o),getattr(r.state,'_terminal',None),
+                    tuple(r.line[:8])+tuple(r.line[max(8,len(r.line)-6):]),
+                    getattr(r.state,'_trace',()))
+
+
+def _surviving_pair(outputs, scenario, slot):
+    samples={o.result.candidate:o for o in outputs if o.result.rollout==slot
+             and _complete(o) and _scenario(o)==scenario}
+    a,b=samples.get(-1),samples.get(-2)
+    return bool(a and b and a.result.state.winner!='them' and
+                a.result.state.winner==b.result.state.winner and
+                _strict_line(a) and _strict_line(a)==_strict_line(b))
+
+
+async def _guided_extensions(self, review, spare, results, selected, columns, mode, run):
+    if getattr(self,'_request_kind','idle')!='idle':
+        return []
+    roots={t.candidate:t for t in review if not t.playout and t.rollout==0
+           and not t.forced and t.horizon=='next_turn'}
+    ordinary=[o for o in results if not o.result.playout and _complete(o)]
+    tested=ordinary+[o for column in columns for o in column.values()]
+    additions=[]
+    for o in selected:
+        i=o.result.candidate
+        if o.result.state.winner!='them' or i not in roots or not (plan:=_continuation(o)):
+            continue
+        scenarios={_scenario(x) for x in tested if x.result.candidate==i and
+                   (not (_scenario(x) or (None,()))[1] or x.result.state.winner=='them')}
+        if not scenarios or None in scenarios:
+            continue
+        scenarios.add(('passive',()))
+        task=replace(spare.pop(0),first_ids=plan) if spare else replace(
+            roots[i],first=b'',first_ids=plan,candidate=-1,playout=True,
+            rollout=1+max((t.rollout for t in review if t.playout),default=-1))
+        local=[]
+        for policy,reply in sorted(scenarios):
+            tag=mode+'/'+reply[0] if reply else mode
+            await _sample_batch([replace(task,opponent=tag+':'+policy)],local,run)
+        if all(_surviving_pair(local,s,task.rollout) for s in scenarios):
+            signatures={_strict_line(x) for x in local if _complete(x)}
+            if len(signatures)==1:
+                self._rescue_routes=list(paired(local,logger))
+                logger.info('AI: loss avoidance route=%d root=%s matched=%s',
+                            task.rollout,plan[0][0],sorted(scenarios))
+        break
+    if mode!='build':
+        return additions
+    # Do not let board score or a duplicate hand copy hide a useful opener.
+    families=getattr(self,'_families',{})
+    seen=set()
+    for o in ordinary:
+        if len(seen)>=2 or not spare:
+            break
+        task=roots.get(o.result.candidate)
+        if not task or o.result.rollout or _scenario(o)!=('passive',()) or len(task.first_ids)!=1:
+            continue
+        root=task.first_ids[0]
+        family=families.get(root,root)
+        if family in seen or not (plan:=_continuation(o,develop=True)):
+            continue
+        seen.add(family)
+        trial=replace(spare.pop(0),first_ids=plan,opponent=mode+':passive+engine')
+        await _sample_batch([trial],additions,run)
+    return additions
+
+
 def _refine(spare,results):
     # Keep strong prefixes and try a different legal continuation at a fork.
     seen=set()
@@ -401,12 +544,6 @@ def _refine(spare,results):
 
 
 async def _extend(self,review,spare,results,broad,mode,run):
-    if spare:
-        variants=list(_refine(spare,results))
-        self._forks=len(variants)
-        variants+=spare
-        review.extend(variants)
-        await _sample_batch([replace(t,opponent=mode+':passive') for t in variants],results,run)
     candidates,keys=_finalists(review,results,broad,getattr(self,'_handoff',{}),
                               getattr(self,'_families',{})) if (
         getattr(self,'_request_kind','idle')=='idle') else ([],())
@@ -420,6 +557,13 @@ async def _extend(self,review,spare,results,broad,mode,run):
         tested+=len(column)
         if column.keys()==ids:
             columns.append(column)
+    selected=_final_scores(broad,ids,columns)
+    results.extend(await _guided_extensions(self,review,spare,results,selected,columns,mode,run))
+    if spare:
+        variants=list(_refine(spare,results))
+        self._forks=len(variants)
+        variants+=spare
+        await _sample_batch([replace(t,opponent=mode+':passive') for t in variants],results,run)
     self._replies=[tested,len(columns)]
     logger.info('AI: forks=%d counter_returns=%d counter_columns=%d',getattr(self,'_forks',0),*self._replies)
     return ids,columns
@@ -506,6 +650,7 @@ async def _hybrid(self, tasks, budget):
         spare=[t for t in explore if t.rollout not in used][:_spare_width] if seen else []
         if not seen:
             review.extend(explore[:_native_width])
+            spare=explore[_native_width:_native_width+_spare_width]
         logger.info("AI: Rust shortlist %d/%d mode=%s", len(shortlist), len(explore), mode)
     else:
         picks=explore[:_python_width]
@@ -533,6 +678,7 @@ async def _hybrid(self, tasks, budget):
                 return []
             return list(await _base_run(self,batch,budget.model_copy(update=dict(time_cap_s=left))) or ())
         expand=budget.time_cap_s>1 and not any(t.forced for t in review)
+        self._rescue_routes=[]
         until=deadline-(remaining*.32 if expand else 0)
         results=[]
         for group in jobs:
@@ -549,7 +695,8 @@ async def _hybrid(self, tasks, budget):
         if not any(t.forced for t in review):
             self._evidence=[o.result for o in results if _complete(o) and not o.result.playout]
             self._evidence.extend(o.result for column in columns for o in column.values())
-        return selected+list(paired([o for o in results if o.result.playout],logger)) if explore else selected
+            _diagnose_losses(self,selected)
+        return selected+self._rescue_routes+list(paired([o for o in results if o.result.playout],logger))
     finally:
         self.native = native
 
@@ -597,6 +744,7 @@ async def _timed(self,request):
         self.simulator._forks=0
         self.simulator._replies=[]
         self.simulator._evidence=[]
+        self.simulator._diagnostic_id=getattr(request,'request_id',None)
     return await _decide(self,request)
 SearchAgent.decide=_timed
 SearchAgent._adopt_line=_adopt_checked
@@ -851,6 +999,13 @@ _cross = _types.FunctionType(_absorb_base.__code__, dict(globals(), NewTurn=()))
 
 def _deeper(self, step):
     task = self.task
+    if not task.playout and not task.forced:
+        for x in step.messages:
+            if isinstance(x,Win):
+                self._terminal=(self.turn_team,repr(x))
+            elif type(x).__name__ in ('NewTurn','NewPhase','Chaining','Attack','Battle','Damage'):
+                self._trace.append(x)
+        del self._trace[:-16]
     _events(self, step.messages)
     if (not task.forced and task.horizon == 'next_turn' and not self._trial % 2
             and self.turn_team != self.team and self.decisions + 20 < task.max_decisions
@@ -877,12 +1032,17 @@ def _forecast(self):
         return replace(out,result=out.result.model_copy(update=dict(error='counter unavailable')))
     if out.result.state:
         object.__setattr__(out.result.state,'_menus',tuple(self._menus))
+        object.__setattr__(out.result.state,'_root_step',self._root_step)
         object.__setattr__(out.result.state,'_scenario',self._scenario)
         object.__setattr__(out.result.state,'_reply_keys',self._replies_available)
+        if self._terminal and out.result.state.winner=='them' and not hasattr(self,'_checkpoint'):
+            object.__setattr__(out.result.state,'_terminal',self._terminal)
+            object.__setattr__(out.result.state,'_trace',tuple(map(repr,self._trace)))
     if not hasattr(self, '_checkpoint') or out.result.error or not out.result.state:
         return out
     state, n, k, j = self._checkpoint
     object.__setattr__(state,'_menus',tuple(self._menus[:n]))
+    object.__setattr__(state,'_root_step',self._root_step)
     object.__setattr__(state,'_scenario',self._scenario)
     object.__setattr__(state,'_reply_keys',self._replies_available)
     future = out.result.state
@@ -1005,6 +1165,28 @@ _Rollout._load = _sample_deck
 
 from ygo_engine import messages as _msg
 _our_v55 = _Rollout._our_choice
+_request_base = _Rollout._request
+_book_base = _Rollout._book_candidate
+
+
+def _book_root(self):
+    self._booking=True
+    try:
+        return _book_base(self)
+    finally:
+        self._booking=False
+
+
+def _record_root(self,built):
+    request=_request_base(self,built)
+    if getattr(self,'_booking',False):
+        prompt=self.session.pending.prompt
+        self._root_step=(tuple(self.task.first_ids),tuple(o.label for o in request.options),_menu(request,prompt))
+    return request
+
+
+_Rollout._request = _record_root
+_Rollout._book_candidate = _book_root
 
 
 def _measure(self, p, team):
