@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lumens_zh import ai, dicts, frozen_host, jspatch, pyextract, tables, zhdb  # noqa: E402
+from lumens_zh.collection_zh import localize_collection  # noqa: E402
 from lumens_zh.jslex import Tpl  # noqa: E402
 from lumens_zh.paths import GAME, ROOT, Backups, Game  # noqa: E402
 
@@ -325,6 +326,11 @@ def apply(level):
                 original, count = re.subn(r'(`strong`,\{children:\w+\?\.result\.name\}\),)`, a `', r'\1`，是1只`', original)
                 scoped += count
         if level >= 3 and path.name.startswith("shell-"):
+            # The tooltip joins the item type and owner as separate React children.
+            original, count = re.subn(
+                r'(className:`ui-relic__tip-kind`,children:)\[(\w+\[\w+\]),(\w+)\?` of \$\{\3\}`:``\]',
+                r'\1[\3?`${\3}的`:``,\2]', original)
+            scoped += count
             # Keep the client protocol version embedded in this build of the game.
             original, count = re.subn(
                 r'(?P<prefix>detail:)`Host version \$\{(?P<host>\w+\.protocol_version)\} · your version (?P<version>\d+)`',
@@ -495,6 +501,8 @@ def apply(level):
             original = original.replace("k===1?`item`:`items`", "k===1?`件`:`件`")
             scoped += int(original != before)
         new, n = patcher.patch(original)
+        new, collection_edits = localize_collection(path.name, new)
+        n += collection_edits
         n += core_names + scoped
         # "you" is also used as an internal value, so translate only the visible player badge.
         new, badge_you = re.subn(r'(className:`ui-badge__you`,children:)`you`', r'\1`你`', new)

@@ -23,6 +23,8 @@
  "At the start of each of your Battle Phases there is a 15% chance your wheel locks: that Battle Phase is skipped. This cannot happen two turns in a row.": "你的每个战斗阶段开始时，有15%概率车轮卡死：跳过该战斗阶段。不会连续两个回合发生。",
  "Curse of the Dark Marks": "黑暗印记诅咒",
  "Lose 100 LP when starting a duel": "决斗开始时失去100基本分",
+ "Lose 50 LP when starting a duel": "决斗开始时失去50基本分",
+ "Lose {p0} LP when starting a duel": "决斗开始时失去{p0}基本分",
  "Deck Capacity": "卡组容量",
  "Your Deck Capacity is 110 plus 3 per Duel won since you took this curse. At the start of each Duel, if the total Levels/Ranks of all monsters in your Main and Extra Deck exceed it, monsters are banished face-down from your Deck at random (highest Level first) until you are within capacity.": "你的卡组容量为110，自获得此诅咒后每赢一场决斗+3。每场决斗开始时，如果你主卡组和额外卡组中所有怪兽的等级/阶级总和超过容量，会从你的卡组中随机以里侧表示除外怪兽（优先等级最高的），直到不超过容量。",
  "Domino Shortage": "童实野缺货",

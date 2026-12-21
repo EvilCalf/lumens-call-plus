@@ -90,6 +90,14 @@ class Translator:
         finally:
             self.depth -= 1
 
+    def collection_hint(self, value: str) -> str:
+        match = re.fullmatch(r"Win with (.+?)( on Hard)?", value)
+        if not match:
+            return self.text(value)
+        core, hard = match.groups()
+        name = self.words.get(core) or self.exact.get(core) or self.names.get(core) or core
+        return f"使用{name}核心{'在困难难度' if hard else ''}获胜"
+
     def _text(self, s: str) -> str:
         hit = self.names.get(s)
         if hit is not None:
@@ -380,8 +388,14 @@ class Translator:
             out = {}
             for k, v in node.items():
                 system_prompt = (effect_option and k == "label") or (prompt_kind is not None and k == "title")
+                if (k == "hint" and isinstance(v, str) and "core_id" in node
+                        and node.get("mark") in ("victory", "hard")):
+                    out[k] = self.collection_hint(v)
+                elif (k == "name" and isinstance(v, str) and node.get("kind") == "upgrade"
+                      and node.get("id") in ("danger", "ancient_gear") and v in self.archetypes):
+                    out[k] = self.archetypes[v]
                 # This core name is also used as a client identifier, so its global translation is skipped.
-                if (k == "name" and v == "Dark World"
+                elif (k == "name" and v == "Dark World"
                         and (node.get("id") == "dark_world" or node.get("core_id") == "dark_world")):
                     out[k] = self.words.get("Dark World", v)
                 elif k in _DROP:
