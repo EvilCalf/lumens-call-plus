@@ -760,6 +760,72 @@ print('Union attack vs set', m.evaluate(attack), m.evaluate(defense))
 assert attack._exposure > defense._exposure == 0
 assert m.evaluate(defense) > m.evaluate(attack)
 
+
+# Two level-five Constellars against a face-up Battle Ox. Both attacks,
+# Main Phase 2 and ending immediately are legal at the same decision.
+star=game([5053103],[70908596,82913020,35631584],'star',8000,0,(73964868,))
+raises=0
+for i in range(65):
+    p=w.snapshot(star).pending.prompt
+    j=0
+    if p.kind=='select_place':
+        j=(0,)
+    if p.kind=='select_card':
+        j=(raises,)
+        raises+=1
+    if p.kind=="idle":
+        if not p.player and i>2:j=next(x.index for x in p.options if x.kind=='to_end')
+        if p.player:
+            order=[('summon',70908596),('activate',82913020),('activate',70908596),('to_battle',None)]
+            opt=next(x for kind,code in order for x in p.options
+                     if x.kind==kind and (not code or x.card.code==code))
+            j=opt.index
+    if p.kind=='battle':break
+    star=m.replace(star,key=star.key+'x',prefix=star.prefix+(p.encode(j),))
+jobs=[m.replace(star,first=p.encode(x.index),first_ids=(m.option_id(x.index),),
+                playout=False,candidate=x.index,opponent='break:passive',horizon='next_turn')
+      for x in p.options]
+assert raises==2 and [x.kind for x in p.options]==['attack','attack','to_main2','to_end']
+sim=NS(native=False,_request_kind='battle')
+async def star_batch(self,batch,budget):
+    return [w.rollout(t) for t in batch]
+
+original_run=m._base_run
+try:
+    m._base_run=star_batch
+    full=[m.replace(t,rollout=d,opponent='passive') for t in jobs for d in (0,1)]
+    tested=m.run_now(m._hybrid(sim,full,m.SearchBudget(time_cap_s=18)))
+finally:
+    m._base_run=original_run
+best=max(tested,key=m._risk_rank)
+assert best.result.candidate in (0,1) and best.result.state._hit
+assert 'Special Summon Constellar Pleiades' in best.result.line
+assert 'Go to Main Phase 2' in best.result.line
+route=sim._routes[('o0',)]
+assert len(route)>3
+assert m._complete(w.rollout(m.replace(jobs[0],first_ids=route)))
+stale=(*route[0][:2],('battle',99,*route[0][-1][2:]))
+assert w.rollout(m.replace(jobs[0],first_ids=(stale,*route[1:]))).result.error=='continuation mismatch'
+# Recheck a carried route against deliberately weaker MP2 play. Never
+# substitute the stronger line when only one draw has been reproduced.
+sim._carry=route
+fork=next(plan for plan in m._battle_plans(best,()) if plan[-1][-1][2]=='main2'
+          and any(x[0]==plan[-1][0][0] and x[1]=='end_turn' for x in plan[-1][-1][-1]))
+weak=[w.rollout(m.replace(jobs[0],first_ids=fork,rollout=d)) for d in (0,1)]
+async def incomplete(batch):
+    return [w.rollout(batch[0])]
+assert not m.run_now(m._recheck(sim,[jobs[0]],weak,'break',incomplete))
+assert m.run_now(m._recheck(sim,[jobs[0]],weak,'break',galaxy_branches))
+assert all('Special Summon Constellar Pleiades' in o.result.line for o in weak)
+print('Constellar battle',[(o.result.candidate,round(m.evaluate(o.result.state))) for o in tested],best.result.line[:8])
+
+grid=[result(0,500,same,d,'them' if d==1 else None) for d in range(3)]
+assert not m._risk_sample(grid[:2],['passive'])
+assert not m._risk_sample(grid,['passive','break'])
+assert m.evaluate(m._risk_sample(grid,['passive']).result.state)==-1300
+assert m.evaluate(grid[0].result.state)==500
+assert not m._risk_sample([*grid[:2],result(0,0,same,2,'them')],['passive'])
+
 # Play to completion without committing to a live host. Feed every actual
 # turn boundary, bypassing the normal search checkpoint only in this test.
 def play(self, step):
