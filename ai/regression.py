@@ -382,20 +382,20 @@ async def partial(self,jobs,budget):
 
 m._base_run=partial
 try:
-    tasks=[m.replace(t,playout=False,first_ids=(),candidate=i,horizon='end_of_turn') for i in range(14)]
+    tasks=[m.replace(t,playout=False,first_ids=(),candidate=i,horizon='end_of_turn') for i in range(36)]
     try:
         m._hybrid(NS(native=False),tasks,m.SearchBudget(time_cap_s=1)).send(None)
     except StopIteration as completed:
-        assert chunks==[8,6] and [j.candidate for j in completed.value]==list(range(8))
+        assert chunks==[8,8,8,8,4] and [j.candidate for j in completed.value]==list(range(8))
 finally:
     m._base_run=original_run
 
 # Check packaged defaults and routing independently of how fast workers are.
-assert TIER_BUDGETS and m.DECISION_TIME_CAP_S==20.0
+assert TIER_BUDGETS and m.DECISION_TIME_CAP_S==30.0
 for preset in TIER_BUDGETS.values():
     budget=m.SearchBudget(**preset)
     assert (budget.max_candidates,budget.playouts,budget.rollouts_per_candidate,
-            budget.time_cap_s,budget.line_cap_s)==(14,192,2,19.15,19.95)
+            budget.time_cap_s,budget.line_cap_s)==(36,192,2,29.15,29.95)
 
 
 async def read_deadline(self, request):
@@ -408,7 +408,7 @@ try:
     sim=m.ReplaySimulator.__new__(m.ReplaySimulator)
     before=time.monotonic()
     deadline=asyncio.run(m._timed(NS(simulator=sim),None))
-    assert before+20 <= deadline <= time.monotonic()+20
+    assert before+30 <= deadline <= time.monotonic()+30
 finally:
     m._decide=original_decide
 
@@ -819,12 +819,159 @@ assert m.run_now(m._recheck(sim,[jobs[0]],weak,'break',galaxy_branches))
 assert all('Special Summon Constellar Pleiades' in o.result.line for o in weak)
 print('Constellar battle',[(o.result.candidate,round(m.evaluate(o.result.state))) for o in tested],best.result.line[:8])
 
+# A legal recovery is optional. Replay the fusion with the same materials,
+# but end instead of returning the freshly summoned monster to Extra.
+maid=game([], [77515704,40110009,40398073,88819587], 'maid',4000,1,(41232647,))
+for _ in range(15):
+    p=w.snapshot(maid).pending.prompt
+    if p.kind=='idle':break
+    maid=m.replace(maid,key=maid.key+'x',prefix=maid.prefix+(p.encode(0),))
+def maid_action(kind,code):
+    x=next(o for o in p.options if o.kind==kind and o.card.code==code)
+    return m.replace(maid,first=p.encode(x.index),first_ids=(m.option_id(x.index),),
+                     playout=False,candidate=x.index,opponent='build:passive',horizon='next_turn')
+fusion=maid_action('activate',40110009)
+raw=w.rollout(fusion)
+assert 'Activate Dragonmaid Downtime' in raw.result.line
+held=w.rollout(m.replace(fusion,opponent='build:passive+hold77515704'))
+assert m._complete(held) and 'Set Dragonmaid Downtime' in held.result.line
+assert 'Activate Dragonmaid Downtime' not in held.result.line
+assert m._scenario(held)==m._scenario(raw)
+assert 'Activate Dragonmaid Downtime' in w.rollout(
+    m.replace(fusion,opponent='build:passive+hold77515705')).result.line
+plans=list(m._battle_plans(raw,()))
+assert plans,raw.result.line
+kept=w.rollout(m.replace(fusion,first_ids=plans[0]))
+assert m._complete(kept) and 'End the turn' in kept.result.line
+assert not any('Return this card' in x for x in kept.result.line)
+print('Dragonmaid',kept.result.line,held.result.line)
+
 grid=[result(0,500,same,d,'them' if d==1 else None) for d in range(3)]
 assert not m._risk_sample(grid[:2],['passive'])
 assert not m._risk_sample(grid,['passive','break'])
 assert m.evaluate(m._risk_sample(grid,['passive']).result.state)==-1300
 assert m.evaluate(grid[0].result.state)==500
 assert not m._risk_sample([*grid[:2],result(0,0,same,2,'them')],['passive'])
+
+# Two level fours can make Emeral, but Raigeki and a normal summon
+# threaten lethal either way. Compare only matching opponent samples.
+danger=game([12580477,5053103],[43422537,5053103,5053103],'danger',1600,1,(581014,))
+player,cpu=danger.config.teams
+cpu=cpu.model_copy(update=dict(starting_lp=1600))
+danger=m.replace(danger,config=danger.config.model_copy(update=dict(teams=(player,cpu))))
+for _ in range(25):
+    p=w.snapshot(danger).pending.prompt
+    j=0
+    if p.kind=='idle':
+        if any(x.kind=='spsummon' for x in p.options):break
+        j=next(x.index for k in ('activate','summon') for x in p.options if x.kind==k)
+    if p.kind=='select_place':j=(0,)
+    danger=m.replace(danger,key=danger.key+'x',prefix=danger.prefix+(p.encode(j),))
+jobs=[m.replace(danger,hide=False,first=p.encode(x.index),first_ids=(m.option_id(x.index),),
+                playout=False,candidate=x.index,opponent='passive',horizon='next_turn')
+      for x in p.options if x.kind in ('spsummon','to_end')]
+assert len(jobs)==2
+samples=[w.rollout(m.replace(t,rollout=d,opponent='build:'+s)) for t in jobs
+         for d in (0,1) for s in ('passive',*m._orders)]
+ranked=m._draw_scores(samples)
+print('Emeral',[(o.result.line,o.result.error,o.result.state and (o.result.state.winner,o.result.state.ours.lp),
+                 getattr(o.result.state,'_resistance',None)) for o in ranked],flush=True)
+assert len(ranked)==2 and all(o.result.state.winner=='them' for o in ranked)
+scores={t.candidate:-1000000 for t in jobs}
+m._rank_losses(scores,[o.result for o in samples])
+print('survival',scores,flush=True)
+assert scores[jobs[1].candidate]>scores[jobs[0].candidate]
+before=list(samples)
+m.run_now(m._survival(jobs,samples,ranked,'build',incomplete))
+assert samples==before
+async def guard_batch(batch):
+    assert len(batch)==16
+    answers=[w.rollout(t) for t in batch]
+    assert all(m._complete(o) for o in answers)
+    assert 'Face-up Defense Position' in answers[0].result.line
+    return answers
+m.run_now(m._survival(jobs,samples,ranked,'build',guard_batch))
+assert all(o.result.state.winner=='them' for o in ranked)
+
+# Synthetic repeated copies force Kaus beyond the old candidate limit.
+t=game([10667321,89631139], [70908596,82913020]+[14759024]*15+[46986414]*4+[33302589,78364470],
+       'castor',6000,0,(73964868,581014,47579719))
+for _ in range(36):
+    p=w.snapshot(t).pending.prompt
+    if p.player and p.kind=='select_card':break
+    j=0
+    if not p.player:
+        if p.kind=='idle':j=next(x.index for k in ('activate','to_end') for x in p.options if x.kind==k)
+        if p.kind=='select_card':j=(next(x.index for x in p.options if x.card.code==89631139),)
+    elif p.kind=='idle':
+        j=next(x.index for code in (78364470,33302589) for x in p.options if x.kind=='summon' and x.card.code==code)
+    if p.kind=='select_place':j=(0,)
+    t=m.replace(t,key=t.key+'x',prefix=t.prefix+(p.encode(j),))
+x=next(x for x in p.options if x.card.code==70908596)
+job=m.replace(t,first=p.encode((x.index,)),first_ids=(m.option_id(x.index),),playout=False,candidate=0,opponent='build:passive+rise',horizon='next_turn')
+requests=[]
+saved_request=m._Rollout._request
+def capture(self,built):
+    request=saved_request(self,built)
+    requests.append(request)
+    return request
+try:
+    m._Rollout._request=capture
+    raised=w.rollout(job)
+finally:
+    m._Rollout._request=saved_request
+assert m._complete(raised) and 'Special Summon Constellar Pleiades' in raised.result.line
+request=requests[0]
+answers=m._distinct(request,['o3'],36,exclude=set())
+assert len(answers)==3 and answers[0]==('o3',) and job.first_ids in answers,answers
+assert job.first_ids not in m._distinct(request,['o3'],36,exclude=set(job.first_ids))
+assert x.index>=14
+baseline=[w.rollout(m.replace(job,opponent='break:'+s,rollout=d))
+          for d in (0,1) for s in ('passive',*m._orders)]
+checked=[]
+async def check_selection(batch):
+    checked.append(batch[0].opponent.split('+')[-1])
+    return [w.rollout(task) for task in batch]
+original=list(baseline)
+m.run_now(m._selection_search([job],baseline,'break',incomplete))
+assert baseline==original
+m.run_now(m._selection_search([job],baseline,'break',check_selection))
+assert 'rise' in checked and 'lower' in checked,checked
+assert m._risk_rank(m._draw_scores(baseline)[0])>m._risk_rank(m._draw_scores(original)[0])
+assert 'Special Summon Constellar Pleiades' in baseline[0].result.line
+assert 'Blue-Eyes White Dragon' in baseline[0].result.line
+print('Selection rechecks',checked,baseline[0].result.line[:11],flush=True)
+print('Castor deck choices',len(request.options),answers,raised.result.line[:11],flush=True)
+
+# Equal-ATK trade opens a path to lethal. The ordinary rollout attacks
+# the weaker target and stops, missing both the trade and direct attack.
+clash=game([10667321,89631139,5053103],[10667321,89631139]*2+[5053103],'clash',2500,0)
+for _ in range(50):
+    p=w.snapshot(clash).pending.prompt
+    if p.kind=='battle':break
+    j=0
+    if p.kind=='idle':
+        j=next(x.index for k in ('activate','summon','to_battle','to_end') for x in p.options if x.kind==k)
+    if p.kind=='select_card':j=(next(x.index for x in p.options if x.card.code==89631139),)
+    if p.kind=='select_place':j=(0,)
+    clash=m.replace(clash,key=clash.key+'x',prefix=clash.prefix+(p.encode(j),))
+moves=[m.replace(clash,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='break:passive',horizon='next_turn') for x in p.options]
+async def simulate(tasks):
+    return [w.rollout(t) for t in tasks]
+lines=[w.rollout(m.replace(moves[0],rollout=d,opponent='break:'+s)) for d in (0,1) for s in ('passive',*m._orders)]
+initial=list(lines)
+assert not m.run_now(m._recheck(NS(_request_kind='battle'),moves,lines,'break',incomplete))
+assert lines==initial
+picked=m.run_now(m._recheck(NS(_request_kind='battle'),moves,lines,'break',simulate))
+print('clash',len(picked),[(o.result.state.winner,o.result.line[:7]) for o in lines[:2]],flush=True)
+assert picked and len(lines)==8 and all(o.result.state.winner=='us' for o in lines)
+assert all(o.result.line[0]=='Blue-Eyes White Dragon' and 'directly' in o.result.line[-1] for o in lines)
+target=m.replace(clash,key='trade-target',prefix=clash.prefix+(moves[0].first,))
+p=w.snapshot(target).pending.prompt
+target_job=m.replace(target,first=p.encode((0,)),first_ids=('o0',),playout=False,candidate=0,opponent='break:passive',horizon='next_turn')
+targets=[w.rollout(m.replace(target_job,rollout=d,opponent='break:'+s)) for d in (0,1) for s in ('passive',*m._orders)]
+m.run_now(m._recheck(NS(_request_kind='select_card'),[target_job],targets,'break',simulate))
+assert all(o.result.state.winner=='us' for o in targets)
 
 # Play to completion without committing to a live host. Feed every actual
 # turn boundary, bypassing the normal search checkpoint only in this test.

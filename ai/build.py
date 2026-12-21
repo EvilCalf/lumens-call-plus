@@ -41,9 +41,9 @@ def patch(key, source):
     image[pos:pos+size] = payload.ljust(size, b"\0")
 
 
-budget_source = '''DECISION_TIME_CAP_S = 20.0
+budget_source = '''DECISION_TIME_CAP_S = 30.0
 for preset in TIER_BUDGETS.values():
-    preset.update(max_candidates=14, rollouts_per_candidate=2, playouts=192,
+    preset.update(max_candidates=36, rollouts_per_candidate=2, playouts=192,
                   time_cap_s=DECISION_TIME_CAP_S-.85, line_cap_s=DECISION_TIME_CAP_S-.05)
 del preset
 exec("""from functools import lru_cache
