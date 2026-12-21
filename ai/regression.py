@@ -973,6 +973,37 @@ targets=[w.rollout(m.replace(target_job,rollout=d,opponent='break:'+s)) for d in
 m.run_now(m._recheck(NS(_request_kind='select_card'),[target_job],targets,'break',simulate))
 assert all(o.result.state.winner=='us' for o in targets)
 
+# No.38 intercepts the first spell. After that Lightning can discard
+# Grapha to clear No.38 instead of discarding a normal monster.
+dw=game([10667321,89631139]*2+[24094653],[34230233,93554166,70368879],'bait',4000,0)
+one,two=dw.config.teams
+deck=one.duelists[0].model_copy(update=dict(extra=(63767246,)))
+one=one.model_copy(update=dict(duelists=(deck,)))
+dw=m.replace(dw,config=dw.config.model_copy(update=dict(teams=(one,two))))
+for _ in range(42):
+    p=w.snapshot(dw).pending.prompt
+    if p.player and p.kind=='idle':break
+    j=0
+    if p.kind=='idle':
+        j=next(x.index for k in ('spsummon','activate','sset','to_end') for x in p.options if x.kind==k and (k not in ('activate','sset') or x.card.code==(10667321 if k=='activate' else 24094653)))
+    if p.kind=='select_card':j=(next(x.index for x in p.options if x.card.code==89631139),)
+    if p.kind=='select_place':j=(0,)
+    dw=m.replace(dw,key=dw.key+'x',prefix=dw.prefix+(p.encode(j),))
+spells=[m.replace(dw,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='break:passive',horizon='next_turn',hide=False) for x in p.options if x.kind=='activate']
+samples=[w.rollout(m.replace(t,rollout=d,opponent='break:'+s)) for t in spells for d in (0,1) for s in ('passive',*m._orders)]
+chosen=m.run_now(m._recheck(NS(_request_kind='idle'),spells,samples,'break',simulate))
+assert len(spells)==2 and len(samples)==16
+best=max(m._draw_scores(samples),key=m._risk_rank)
+assert best.result.candidate in chosen and best.result.state.theirs.lp==4000
+assert not best.result.state.theirs.monsters and not best.result.state.theirs.spell_traps
+assert best.result.line[:2]==['Activate Dark World Lightning','Grapha, Dragon Lord of Dark World']
+print('Lightning',best.result.line[:2],flush=True)
+strong=result(0,0,same,winner='them').result.state
+object.__setattr__(strong,'_resistance',11999)
+weak=result(1,0,same,winner='them').result.state
+safe=result(1,0,same).result.state
+assert m._survival_points([weak]*7+[safe])>m._survival_points([strong]*8)
+
 # Play to completion without committing to a live host. Feed every actual
 # turn boundary, bypassing the normal search checkpoint only in this test.
 def play(self, step):

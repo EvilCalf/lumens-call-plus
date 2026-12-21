@@ -374,10 +374,13 @@ async def _recheck(self,review,results,mode,run):
         keys={(o.result.rollout,_scenario(o)) for o in base}
         if not all((draw,('passive',())) in keys for draw in (0,1)):
             continue
-        best=_risk_rank(_draw_scores(base)[0])
+        best=_route_rank(base)
         plans=list(_battle_plans(sample,carry))[:3]
         if combat:
-            extra=await _combat_routes(t,sample,mode,run)
+            extra=await _scout_routes(t,sample,mode,run)
+            plans=list(dict.fromkeys([*extra,*plans]))[:5]
+        elif kind=='activate' and _spell(next(o for o in root[-1][-1] if (o[0],)==root[0])):
+            extra=await _scout_routes(t,sample,mode,run,spells=True)
             plans=list(dict.fromkeys([*extra,*plans]))[:5]
         for plan in plans:
             trials=[replace(t,first_ids=plan,rollout=d,opponent=mode+':'+s[0]) for d,s in sorted(keys)]
@@ -386,7 +389,7 @@ async def _recheck(self,review,results,mode,run):
                 break
             if {(o.result.rollout,_scenario(o)) for o in batch if _complete(o)}!=keys:
                 continue
-            score=_risk_rank(_draw_scores(batch)[0])
+            score=_route_rank(batch)
             if score>best:
                 best=score
                 chosen[i]=plan,batch
@@ -1069,17 +1072,39 @@ def _combat_forks(plan,team):
                 yield (*plan[:j],((opt[0],),labels,menu))
 
 
-async def _combat_routes(task,sample,mode,run):
+def _spell(opt):
+    c=opt[-1]
+    return (opt[1]=='activate' and c and c[2] in (Location.HAND,Location.SZONE)
+            and (db:=_catalog()) and (card:=db.get(c[0])) and card.type & CardType.SPELL)
+
+
+def _spell_forks(plan,team):
+    # Use actual menus: an intercepted spell may never ask for a discard.
+    for j,(ids,labels,menu) in enumerate(plan[1:],1):
+        if menu[2] not in ('main1','main2') or len(ids)!=1:
+            continue
+        for opt in menu[-1]:
+            c=opt[-1]
+            if (opt[0],)==ids or not c:
+                continue
+            if (menu[0]=='idle' and _spell(opt)) or (menu[0]=='select_card'
+                    and opt[1]=='card' and ((c[1]==team and c[2]==Location.HAND)
+                    or (c[1]!=team and c[2] in (Location.MZONE,Location.SZONE)))):
+                yield (*plan[:j],((opt[0],),labels,menu))
+
+
+async def _scout_routes(task,sample,mode,run,spells=False):
     # Scout on one draw only. The caller replays promising sequences
     # on the complete original grid before replacing any scores.
     initial=_turn_plan(sample)
+    forks=_spell_forks if spells else _combat_forks
     seen={initial[:n] for n in range(1,len(initial)+1)}
     frontier=[initial]
     ranked={}
-    for _ in range(4):
+    for _ in range(3 if spells else 4):
         trials=[]
         for plan in frontier:
-            for fork in _combat_forks(plan,_team(task.seat)):
+            for fork in forks(plan,_team(task.seat)):
                 if fork not in seen:
                     seen.add(fork)
                     trials.append(replace(task,first_ids=fork,opponent=mode+':passive'))
@@ -1093,11 +1118,11 @@ async def _combat_routes(task,sample,mode,run):
         for out in await run(trials):
             if not _complete(out) or not (plan:=_turn_plan(out)):
                 continue
-            end=max((j for j,step in enumerate(plan) if step[-1][2]=='battle'),default=0)
+            end=len(plan)-1 if spells else max((j for j,step in enumerate(plan) if step[-1][2]=='battle'),default=0)
             if not end:
                 continue
             route=plan[:end+1]
-            ranked[route]=_risk_rank(out)
+            ranked[route]=(*_risk_rank(out),_resistance(out.result.state))
             seen.update(route[:n] for n in range(1,len(route)+1))
             frontier.append(route)
         if not frontier or any(ranked[p][0]>0 for p in frontier):
@@ -1112,9 +1137,20 @@ def _resistance(state):
     return getattr(state,'_resistance',0)
 
 
+def _survival_points(states):
+    # One extra survival always outweighs every resource tie-break combined.
+    alive=sum(s.winner!='them' for s in states)
+    tie=sum(min(12000,_resistance(s)) for s in states)/(12001*len(states))
+    return 45000*(alive+tie)/len(states)
+
+
 def _survival_value(samples):
-    points=[_resistance(o.result.state) for o in samples]
-    return min(points)+sum(points)/len(points)
+    return _survival_points([o.result.state for o in samples])
+
+
+def _route_rank(batch):
+    rank=_risk_rank(_draw_scores(batch)[0])
+    return (*rank,_survival_value(batch) if rank[0]<0 else 0)
 
 
 async def _survival(review,results,selected,mode,run):
@@ -1158,9 +1194,9 @@ def _rank_losses(scores,evidence):
     if not common or not all(any(row[k].winner=='them' for k in common) for row in rows.values()):
         return
     for i,row in rows.items():
-        points=[_resistance(row[k]) for k in common]
-        scores[i]=-1000000+min(points)+sum(points)/len(points)
-    logger.info('AI: survival matched=%d scores=%s',len(common),scores)
+        scores[i]=-1000000+_survival_points([row[k] for k in common])
+    logger.info('AI: survival matched=%d alive=%s scores=%s',len(common),
+                {i:sum(row[k].winner!='them' for k in common) for i,row in rows.items()},scores)
 
 
 async def _reserve_sets(review,results,broad,columns,mode,run,plans):
@@ -1761,6 +1797,9 @@ def _exposed(self):
     if not self.task.playout and not hasattr(self,'_checkpoint'):
         self._reserve=sum(min(cap,sum(map(bool,self._zone(self.team,zone))))*weight
                           for zone,cap,weight in ((Location.MZONE,5,120),(Location.HAND,3,70)))
+        threat=sum(100+min(4000,max(0,c.attack))*.25 for c in self._zone(1-self.team,Location.MZONE)
+                   if c and c.position & Position.FACEUP_ATTACK)
+        self._reserve+=max(0,3000-threat)
     if self._mode != 'build' or hasattr(self, '_checkpoint'):
         return
     side=SideState(hand=sum(map(bool,self._zone(self.team,Location.HAND))),lp=self._lp(self.team))
