@@ -150,6 +150,8 @@
  "Screw the Rules": "去他的规则",
  "Once per Duel, in your Main Phase, pay 150 gold (+50 per use this run): Normal Summon without Tributing this turn, or Special Summon from your hand ignoring Summoning conditions, negated until the End Phase.": "每场决斗1次，在你的主要阶段，支付150金币（本次冒险每使用1次+50）：本回合可以不解放进行通常召唤，或无视召唤条件从手卡特殊召唤，效果无效直到结束阶段。",
  "Sealed Underworld Deck": "封印的冥界卡组",
+ "Once per duel, when you Normal or Special Summon a monster, you may equip it with a Level 4 or lower monster from either Graveyard: it gains that one's original ATK, and the equip is destroyed.": "每场决斗1次，自己通常召唤或特殊召唤怪兽时，可以将双方墓地中1只4星以下的怪兽当作装备卡给那只召唤的怪兽装备。被召唤的怪兽的攻击力上升装备怪兽的原本攻击力，装备卡被破坏。",
+ "Once per duel, when you Normal or Special Summon a monster, you may equip it with a Level 4 or lower monster from either Graveyard: it gains that one's original ATK, and the equip is destroyed in its place.": "每场决斗1次，自己通常召唤或特殊召唤怪兽时，可以将双方墓地中1只4星以下的怪兽当作装备卡给那只召唤的怪兽装备。被召唤的怪兽的攻击力上升装备怪兽的原本攻击力，其将被破坏时，作为代替破坏那张装备卡。",
  "Once per duel, when you Normal or Special Summon a monster, you may equip it with a Level 4 or lower monster from either Graveyard: it gains that one's original ATK, and the equip is destroyed in its place. While equipped, take 600 damage each of your Standby Phases.": "每场决斗1次，你通常召唤或特殊召唤怪兽时，可以从双方墓地选1只4星以下的怪兽给它装备：它获得那只怪兽的原本攻击力，它要被破坏时改为破坏装备卡。装备期间，你的每个准备阶段受到600伤害。",
  "Seer's Torque": "预言者颈环",
  "At the start of the duel, shows the next 3 cards the opponent will draw": "决斗开始时，显示对手接下来要抽的3张卡",
