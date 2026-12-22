@@ -1,5 +1,6 @@
 """Sample league games for process review, without modifying league results."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import random
@@ -15,6 +16,12 @@ from arena.league import digest, encode
 from arena.replay import verify
 from lumens_zh import ai, lua_traits
 from lumens_zh.paths import Game
+
+
+def losses(rows):
+    """Every finished game the candidate lost, in schedule order."""
+    return [(g,r,'loss') for g,r in sorted(rows,key=lambda row:row[0]['id'])
+            if r['status']=='finished' and r['winner'] not in (g['seat'],2)]
 
 
 def sample(rows, count, risks, seed):
@@ -129,19 +136,22 @@ def environment(manifest, folder):
     return decks,'baseline'
 
 
-def run(db, output, count, risks, seed, timeout):
+def run(db, output, count, risks, seed, timeout, lost=False, workers=1):
     with sqlite3.connect(db.resolve().as_uri()+'?mode=ro',uri=True) as conn:
         manifest = json.loads(conn.execute('SELECT data FROM manifest').fetchone()[0])
         rows = [(json.loads(s),json.loads(r)) for s,r in conn.execute(
             'SELECT spec,result FROM games WHERE result IS NOT NULL ORDER BY id')]
-    chosen = sample(rows,count,risks,seed)
+    chosen = losses(rows) if lost else sample(rows,count,risks,seed)
     if not chosen:
         raise ValueError('no eligible completed league rows')
     output.mkdir(parents=True,exist_ok=True)
+    # Resume: skip games already written by an earlier run.
+    chosen = [c for c in chosen if not (output/(c[0]['id']+'.json')).exists()]
     with tempfile.TemporaryDirectory(prefix='lumens-audit-') as tmp:
         folder = Path(tmp)
         decks,old = environment(manifest,folder)
-        for g,original,stratum in chosen:
+        def review(item):
+            g,original,stratum = item
             path = output/(g['id']+'.json')
             duel, expired = Duel(folder),Event()
             frames, responses = [],[]
@@ -173,6 +183,10 @@ def run(db, output, count, risks, seed, timeout):
             print(g['id'],stratum,len(frames),'frames',len(notes),'flags',
                   'timeout' if expired.is_set() else result or error,
                   'exact' if mismatch is None else f'diverged {mismatch}',flush=True)
+        # Each review starts its own seat processes; images in folder are read-only.
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for future in [pool.submit(review,c) for c in chosen]:
+                future.result()
 
 
 if __name__=='__main__':
@@ -183,7 +197,9 @@ if __name__=='__main__':
     p.add_argument('--risk',type=int,default=3)
     p.add_argument('--seed',type=int,default=142)
     p.add_argument('--timeout',type=int,default=300)
+    p.add_argument('--losses',action='store_true',help='replay every finished game the candidate lost')
+    p.add_argument('--workers',type=int,default=1)
     a = p.parse_args()
-    if min(a.random,a.risk)<0 or a.random+a.risk<1 or a.timeout<1:
-        p.error('invalid sample counts or timeout')
-    run(a.db,a.output,a.random,a.risk,a.seed,a.timeout)
+    if min(a.random,a.risk)<0 or (a.random+a.risk<1 and not a.losses) or a.timeout<1 or not 1<=a.workers<=16:
+        p.error('invalid sample counts, timeout or workers')
+    run(a.db,a.output,a.random,a.risk,a.seed,a.timeout,a.losses,a.workers)

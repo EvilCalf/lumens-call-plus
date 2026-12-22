@@ -1,6 +1,6 @@
 import unittest
 
-from arena.audit import flags, sample
+from arena.audit import flags, losses, sample
 from arena.replay import divergence
 
 
@@ -27,6 +27,14 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(selected,sample(list(reversed(rows)),2,1,142))
         self.assertEqual([(g['id'],s) for g,_,s in selected][-1],('4','risk'))
         self.assertEqual(len({g['id'] for g,_,_ in selected}),3)
+
+    def test_losses_keep_only_finished_candidate_defeats(self):
+        rows = [(dict(id='b',seat=0),dict(status='finished',winner=1)),
+                (dict(id='a',seat=1),dict(status='finished',winner=0)),
+                (dict(id='c',seat=0),dict(status='finished',winner=0)),
+                (dict(id='d',seat=0),dict(status='finished',winner=2)),
+                (dict(id='e',seat=0),dict(status='timeout',winner=None))]
+        self.assertEqual([(g['id'],s) for g,_,s in losses(rows)],[('a','loss'),('b','loss')])
 
     def test_flags_require_evidence_and_do_not_label_an_error(self):
         own = dict(monsters=[[1,'Test',1800,0,'attack',False,0,False]],extra=0)
