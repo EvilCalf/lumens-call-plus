@@ -1,4 +1,39 @@
 # Executed in ygo_host.duel.simulator, including Python workers.
+import os as _host_os
+
+def _physical_cores():
+    import ctypes as ct
+    # RelationProcessorCore (0) returns one variable-size record per core.
+    query = ct.windll.kernel32.GetLogicalProcessorInformationEx
+    size = ct.c_ulong()
+    query(0, None, ct.byref(size))
+    if not size.value:
+        return 0
+    data = ct.create_string_buffer(size.value)
+    if not query(0, data, ct.byref(size)):
+        return 0
+    offset = count = 0
+    while offset < size.value:
+        length = int.from_bytes(data[offset+4:offset+8], 'little')
+        if length < 8 or offset+length > size.value:
+            return 0
+        count += 1
+        offset += length
+    return count
+
+
+def _worker_cap(value, detect):
+    if value in tuple('12345678'):
+        return int(value)
+    try:
+        return min(6, detect() or 4)
+    except (ImportError, AttributeError, OSError):
+        return 4
+
+
+# host_workers still applies the logical CPU limit and low-memory fallback.
+HOST_MAX_WORKERS = _worker_cap(_host_os.getenv('LUMENS_AI_WORKERS'), _physical_cores)
+
 from dataclasses import replace
 from ygo_ai.search.simulator import DECISION_TIME_CAP_S, lua_traits, response_value, confirm, lua_index
 from ygo_ai.search.evaluate import evaluate, PROFILES, profile_for, paired, opening

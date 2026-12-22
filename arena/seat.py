@@ -100,6 +100,28 @@ if config.get('profile'):
         instrument(m._Worker,name,bucket,count)
     instrument(CoreDuel,'_run','core_progress')
     instrument(CoreDuel,'load_script','lua_load')
+    if config['profile'] == 'core_detail':
+        from ygo_engine.duel import OcgDuel
+        instrument(OcgDuel,'__init__','native_create','native_create')
+        instrument(OcgDuel,'new_card','deal_cards','deal_cards')
+        instrument(CoreDuel,'close','core_close','core_close')
+        instrument(m._Worker,'cards','card_source')
+        # _run_turns starts the core, then consumes the trace before branching.
+        run_turns = m._run_turns
+        def timed_turns(rollout):
+            if profile is None:
+                return run_turns(rollout)
+            original = rollout.core_trace
+            def entries():
+                yield from original
+                profile['trace_ns'] += time.perf_counter_ns()-before
+            rollout.core_trace = entries()
+            before = time.perf_counter_ns()
+            try:
+                return run_turns(rollout)
+            finally:
+                rollout.core_trace = original
+        m._run_turns = timed_turns
     for name,bucket in [
             ('_sim_state','state'), ('_respond','respond'), ('_absorb','absorb'),
             ('_our_choice','our_choice'), ('_their_choice','their_choice'),
@@ -131,14 +153,22 @@ async def local_run(self, tasks, budget):
     for task in work:
         if not fixed and time.monotonic() >= end:
             break
-        answers.append(simulation.rollout(task))
-    if profile is not None:
-        for output in answers:
+        if profile is not None:
+            started = time.perf_counter_ns()
+        output = simulation.rollout(task)
+        answers.append(output)
+        if profile is not None:
             r = output.result
             status = ('error' if r.error or r.state is None else
                       'complete' if r.state.winner is not None or r.state.horizon_reached else 'partial')
             counts = profile['counts']
             counts[status] = counts.get(status,0)+1
+            if status == 'error':
+                reason = ' '.join(str(r.error).split())[:120] if r.error else 'missing state'
+                errors = profile['errors']
+                errors[reason] = errors.get(reason,0)+1
+                elapsed = profile['error_ns']
+                elapsed[reason] = elapsed.get(reason,0) + (time.perf_counter_ns()-started)
     self.work_left -= len(answers)
     self.batches.append((len(tasks), len(answers)))
     return answers
@@ -288,11 +318,11 @@ class Match(m._Rollout):
         sim._deadline = before + getattr(m,'DECISION_TIME_CAP_S',9.35)
         measurement = None
         if config.get('profile'):
-            profile = dict(stack=[],ns={},counts={})
+            profile = dict(stack=[],ns={},counts={},errors={},error_ns={},trace_ns=0)
             try:
                 with span('search_other'):
                     answer = m.run_now(agent.decide(request))
-                measurement = dict(ns=profile['ns'],counts=profile['counts'])
+                measurement = {k:profile[k] for k in ('ns','counts','errors','error_ns','trace_ns')}
             finally:
                 profile = None
         elif production:

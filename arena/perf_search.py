@@ -15,7 +15,8 @@ from lumens_zh.paths import Game
 
 
 def summarize(frames):
-    ns, counts = Counter(), Counter()
+    ns, counts, errors = Counter(), Counter(), Counter()
+    error_ns = Counter()
     searched = [f for f in frames if f['batches']]
     first, warm = {}, []
     for f in searched:
@@ -26,10 +27,13 @@ def summarize(frames):
     for f in frames:
         ns.update(f['profile']['ns'])
         counts.update(f['profile']['counts'])
+        errors.update(f['profile'].get('errors', {}))
+        error_ns.update(f['profile'].get('error_ns', {}))
     def p95(frames):
         values = sorted(f['ms'] for f in frames)
         return values[math.ceil(len(values)*.95)-1] if values else None
     total = sum(ns.values())
+    trace = sum(f['profile'].get('trace_ns',0) for f in frames)
     def throughput(part):
         elapsed = sum(sum(f['profile']['ns'].values()) for f in part)
         done = sum(f['profile']['counts'].get('complete',0) for f in part)
@@ -38,7 +42,9 @@ def summarize(frames):
                 p95_ms=p95(searched), warm_p95_ms=p95(warm), attempted=sum(
                     counts[k] for k in ('complete','partial','error')), counts=dict(counts),
                 complete_per_search_s=throughput(searched), warm_complete_per_search_s=throughput(warm),
-                search_seconds=round(total/1e9,3),
+                search_seconds=round(total/1e9,3), errors=dict(errors.most_common()),
+                trace_inclusive_seconds=round(trace/1e9,4),
+                error_seconds={k:round(v/1e9,4) for k,v in error_ns.most_common()},
                 exclusive_pct={k:round(v*100/total,2) for k,v in ns.most_common()} if total else {})
 
 
@@ -81,7 +87,8 @@ def run(folder,args):
         try:
             duel.play(decks,['plus','plus'],args.seed,4000,args.speed,frame,
                       prefix=() if label=='fixed_jobs' else tuple(frozen),fixed_work=cap,
-                      record=record,metrics_only=True,profile=True,log_tag=f'{label}-{index}-')
+                      record=record,metrics_only=True,profile='core_detail' if args.core_detail else True,
+                      log_tag=f'{label}-{index}-')
         except (OSError,RuntimeError) as exc:
             if expired.is_set():
                 raise TimeoutError(f'{label}: {match}') from exc
@@ -99,7 +106,7 @@ def run(folder,args):
             differences = {k:sum(f[k]!=reference[f['step']][k] for f in shared) for k in fields}
             stats.update(shared_prompts=len(shared),differences=differences)
         stats.update(mode=label,job_cap=cap,decks=match,
-                     wall_seconds=round(time.perf_counter()-started,3))
+                     core_detail=args.core_detail,wall_seconds=round(time.perf_counter()-started,3))
         return stats
 
     for index,match in enumerate(matches):
@@ -114,6 +121,7 @@ if __name__=='__main__':
     p.add_argument('--decks',nargs=2,default=['red_eyes_beatdown','blue_eyes'])
     p.add_argument('--match',nargs=2,action='append',default=[],help='add a deck matchup to the same benchmark')
     p.add_argument('--compact',action='store_true',help='emit one JSON line per result')
+    p.add_argument('--core-detail',action='store_true',help='profile native setup and inclusive prefix replay time')
     p.add_argument('--speed',choices=('fast','normal'),default='fast')
     p.add_argument('--seed',type=int,default=42)
     p.add_argument('--decisions',type=int,default=16)

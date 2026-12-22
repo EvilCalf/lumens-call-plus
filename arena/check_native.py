@@ -16,12 +16,12 @@ from lumens_zh import lua_traits
 from lumens_zh.paths import Game, ROOT
 
 
-def check(folder, pool_only=False):
+def check(folder, pool_only=False, workers=None):
     prepare(folder)
     arena=Arena(folder)
     decks=[arena.deck(key) for key in ('super_quantum','blue_eyes')]
     if pool_only:
-        check_production(folder,decks)
+        check_production(folder,decks,workers)
         return
     prefix=[]
     for mode in ('native','off','empty'):
@@ -61,7 +61,7 @@ def check(folder, pool_only=False):
             assert sample['native']['calls'] and not sample['native']['outputs'], sample
 
 
-def check_production(folder,decks):
+def check_production(folder,decks,workers=None):
     game=Game()
     mirror=folder/'_internal'
     shutil.copytree(INTERNAL,mirror,ignore=shutil.ignore_patterns(lua_traits.NAME))
@@ -75,11 +75,11 @@ def check_production(folder,decks):
                OCGCORE_LIB=str(mirror/'ygo_res/vendor/build/ocgcore.dll'),
                YGO_NATIVE_SIM='1',YGO_NATIVE_SIM_LOG='1',LOCALAPPDATA=str(folder))
     config=dict(runtime=env['YGO_ROOT'],db=env['YGO_CARD_DB_DIR'],probe='pool',
-                plus=True,seat='p1',lp=4000,decks=decks,seed=42)
+                plus=True,seat='p1',lp=4000,decks=decks,seed=42,workers=workers)
     out=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
                         '-File','boot.ps1',str(mirror)],cwd=ROOT/'arena',env=env,
                        input=f'{exe}\n{json.dumps(config)}\n'.encode(),stdout=subprocess.PIPE,
-                       stderr=subprocess.PIPE,timeout=70)
+                       stderr=subprocess.PIPE,timeout=70+45*len(workers or ()))
     if out.returncode:
         raise RuntimeError(out.stderr.decode('utf8',errors='replace'))
     samples=[json.loads(line[1:]) for line in out.stdout.splitlines() if line.startswith(b'@')]
@@ -91,10 +91,14 @@ if __name__=='__main__':
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pool',action='store_true',help='use the production pipe workers in an isolated copy')
+    parser.add_argument('--workers',type=int,nargs='+',choices=range(1,13),
+                        help='compare pipe pool sizes sequentially with --pool')
     args=parser.parse_args()
+    if args.workers and not args.pool:
+        parser.error('--workers requires --pool')
     folder=tempfile.TemporaryDirectory(prefix='lumens-native-')
     try:
-        check(Path(folder.name),args.pool)
+        check(Path(folder.name),args.pool,args.workers)
     finally:
         for attempt in range(4):
             try:

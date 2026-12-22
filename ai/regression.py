@@ -391,6 +391,13 @@ finally:
     m._base_run=original_run
 
 # Check packaged defaults and routing independently of how fast workers are.
+assert [m._worker_cap(None, lambda: n) for n in (0,1,2,4,6,12)] == [4,1,2,4,6,6]
+assert m._worker_cap('8', lambda: 2) == 8
+assert m._worker_cap('0', lambda: 6) == 6
+assert m._worker_cap('bad', lambda: 2) == 2
+def unavailable_cpu():
+    raise OSError
+assert m._worker_cap(None, unavailable_cpu) == 4
 assert TIER_BUDGETS and m.DECISION_TIME_CAP_S==30.0
 for preset in TIER_BUDGETS.values():
     budget=m.SearchBudget(**preset)
@@ -945,7 +952,26 @@ x=next(x for x in p.options if x.card.code==70908596)
 job=m.replace(t,first=p.encode((x.index,)),first_ids=(m.option_id(x.index),),playout=False,candidate=0,opponent='build:passive+rise',horizon='next_turn')
 requests=[]
 saved_request=m._Rollout._request
+def check_deck_view(state):
+    assert state.ref(89631139) == state.ref(89631139, None)
+    assert state.ref(0) is None
+    original = state.deck_codes
+    try:
+        state.deck_codes = {'p1': [89631139, 89631139], 'p2': [89631139], 'ai': [89631139]}
+        cards = state.deck_list('p1', 2)
+        cards.clear()
+        assert state.deck_list('p1', 2) == [state.ref(89631139, 'p1')] * 2
+        assert state.deck_list('p2', 1) == [state.ref(89631139, 'p2')]
+        state.deck_codes['p1'][0] = 46986414
+        assert sorted(c.code for c in state.deck_list('p1', 2)) == [46986414, 89631139]
+        assert state.deck_list('p1', 1) is None
+        assert state.deck_list('ai', 1) is None
+    finally:
+        state.deck_codes = original
+
 def capture(self,built):
+    if not requests:
+        check_deck_view(self.state)
     request=saved_request(self,built)
     requests.append(request)
     return request
