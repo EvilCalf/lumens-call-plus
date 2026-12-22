@@ -45,15 +45,16 @@ V6611 = "c8aab5cf9ea62c1aa796292ad1b607c0e46ba2ab74b1451ad432d70efab0a31e"
 V6612 = "e9f8af1377f04d4919563752a9e97800fdc814783cfae06e856e413d634977af"
 V6613 = "8742c5511dc6b2a045b895947e3b7bc20972df185b5585ba6cabe5ea7ac132f4"
 V6614 = "e3f977c787dcb9c90704e9f555d97c3a3dc777f7af5eef6fd6e00e6379e69bab"
-PLUS = "7e50b7b280e681cc45eff9e183e80574f9f0211beeb93c5063637eee4ba18175"
-LABEL = "V6.6.15"
+V6615 = "7e50b7b280e681cc45eff9e183e80574f9f0211beeb93c5063637eee4ba18175"
+PLUS = "2bb7fbed04b09a396e6d3a37d5c441080c859dbc47a1ed24adcc5bba35390bf4"
+LABEL = "V6.6.16"
 # Installed builds whose AI modules match STOCK and pass ai/test.ps1 and arena/smoke.py.
 GAME_VERSIONS = ("0.2.2075", "0.2.2079")
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
             V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7",
             V58: "V5.8", V60: "V6.0", V61: "V6.1", V62: "V6.2", V63: "V6.3",
             V64: "V6.4", V65: "V6.5", V651: "V6.5.1", V66: "V6.6", V661: "V6.6.1",
-            V662: "V6.6.2", V663: "V6.6.3", V664: "V6.6.4", V665: "V6.6.5", V666: "V6.6.6", V667: "V6.6.7", V668: "V6.6.8", V669: "V6.6.9", V6610: "V6.6.10", V6611: "V6.6.11", V6612: "V6.6.12", V6613: "V6.6.13", V6614: "V6.6.14", PLUS: LABEL}
+            V662: "V6.6.2", V663: "V6.6.3", V664: "V6.6.4", V665: "V6.6.5", V666: "V6.6.6", V667: "V6.6.7", V668: "V6.6.8", V669: "V6.6.9", V6610: "V6.6.10", V6611: "V6.6.11", V6612: "V6.6.12", V6613: "V6.6.13", V6614: "V6.6.14", V6615: "V6.6.15", PLUS: LABEL}
 
 
 def slots(binary):
@@ -88,7 +89,7 @@ def status():
         value = fingerprint(host.HOST.read_bytes())
     except (OSError, KeyError, ValueError, EOFError):
         return "无法识别"
-    if value in (V60, V61, V62, V63, V64, V65, V651, V66, V661, V662, V663, V664, V665, V666, V667, V668, V669, V6610, V6611, V6612, V6613, V6614, PLUS) and not index_path().is_file():
+    if value in (V60, V61, V62, V63, V64, V65, V651, V66, V661, V662, V663, V664, V665, V666, V667, V668, V669, V6610, V6611, V6612, V6613, V6614, V6615, PLUS) and not index_path().is_file():
         return VERSIONS[value] + "（缺少效果索引，请选 A 修复）"
     return VERSIONS.get(value, "未支持的版本")
 

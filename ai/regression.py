@@ -1094,6 +1094,14 @@ for spec in cases:
             m._material_scores(req,[('o0',),('o1',)],scores,set(),[o.result for o in base],intent,prior)
             return scores[1]
         assert check_cancel(5453,6962)<5453 and check_cancel(-1000000,0)==0
+        def fresh_cancel(go,stop):
+            scores={0:go,1:stop}
+            m._material_scores(req,[('o0',),('o1',)],scores,set(),[],intent,())
+            return scores[1]
+        # Tellarknight step 226: a 400-point edge must not undo the chosen summon.
+        assert fresh_cancel(392.4,791.5)<392.4
+        assert fresh_cancel(0,2000)==2000
+        assert fresh_cancel(-1000000,0)==0
         req.options[1].label='Finish'
         assert check_cancel(5453,6962,[intent])==6962
         before=m._risk_rank(m._draw_scores(base)[0])

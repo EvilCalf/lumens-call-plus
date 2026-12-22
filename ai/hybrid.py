@@ -1622,6 +1622,11 @@ def _material_scores(request,options,scores,wins,evidence,intent,canceled):
     if retries or intent in canceled:
         scores[cancel]=min(scores[cancel],max(valid)-800)
         logger.info('AI: material retry avoided %s samples=%d',intent[1],len(retries))
+    elif scores[cancel]<max(valid)+800:
+        # The idle search already preferred this summon on more samples. A
+        # few material samples must clearly beat it before backing out.
+        scores[cancel]=min(scores[cancel],max(valid)-1)
+        logger.info('AI: material cancel held %s',intent[1])
 
 
 def _plan_tie(sim,options,scores,wins):
