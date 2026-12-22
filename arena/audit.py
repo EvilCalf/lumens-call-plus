@@ -76,8 +76,8 @@ def flags(frames):
                 not any(following['sides'][seat]['monsters']) and
                 following['sides'][seat]['extra']>side['extra']):
             tags.append('own_field_emptied_extra_return')
-        if f['ms']>10000:
-            tags.append('decision_over_10s')
+        if f['ms']>30000:
+            tags.append('decision_over_30s')
         if tags:
             notes.append(dict(frame=i,step=f.get('step'),tags=tags,team=seat,
                               turn=f['turn'],source=f.get('source'),label=label,

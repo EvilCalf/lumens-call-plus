@@ -4,6 +4,13 @@ from arena.audit import flags, sample
 
 
 class AuditTest(unittest.TestCase):
+    def test_decision_time_flag(self):
+        frame = dict(team=0,turn=1,active=0,phase='main1',label='Activate Test',
+                     sides=[{},{}],scores=[])
+        for ms in (10585,29999,30000):
+            self.assertEqual(flags([dict(frame,ms=ms)]),[])
+        self.assertEqual(flags([dict(frame,ms=30001)])[0]['tags'],['decision_over_30s'])
+
     def test_sample_is_stable_and_prioritizes_errors(self):
         rows = [(dict(id=str(i)),dict(status='error' if i==4 else 'finished',ms=[[i],[]]))
                 for i in range(5)]
