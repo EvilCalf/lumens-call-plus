@@ -269,6 +269,8 @@ def apply(level):
     if not game.roots:
         _say("找不到游戏资源目录。请先启动并关闭游戏，或检查游戏数据目录。")
         return
+    if stale := backups.prune():
+        _say(f"已删除 {stale} 个旧版本游戏文件的备份。")
     if restore(quiet=True) is False:
         return
     zhdb.refresh(_say)

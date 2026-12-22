@@ -238,7 +238,7 @@ python\python.exe -c "import sys;sys.path.insert(0,'.');from lumens_zh import ta
 | 卡片库下载失败 | 不影响，自动用 `data\` 里的本地版本 |
 | 游戏打不开 | `R` 还原；仍不行就删除 `%LOCALAPPDATA%\ygo-tt-rogue\updates\` 下当前版本目录让游戏重新下载 |
 
-还原（`R`）会把 `backup\` 里的原版文件放回去，并删除补丁添加的 `zh_hook.py`、`zh_data.json`、`zh-caps.js`、`zh-fix.css`。
+还原（`R`）会把 `backup\` 里的原版文件放回去，并删除补丁添加的 `zh_hook.py`、`zh_data.json`、`zh-caps.js`、`zh-fix.css`。游戏更新后再打补丁，会自动删除已不存在的旧版本目录的备份；找不到游戏数据目录时不删除。
 
 ## 数据来源
 

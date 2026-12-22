@@ -97,6 +97,23 @@ class Backups:
         b = BACKUP / self._key(path)
         return b if b.is_file() else Path(path)
 
+    def prune(self):
+        """Drop backups of game versions whose folder (``runtime/<id>``, ``updates/<id>``) is gone. Returns the count."""
+        if not (DATA_DIR / "runtime").is_dir():
+            return 0  # data folder not found: keep everything rather than guess
+        def gone(key):
+            return not (DATA_DIR / "/".join(key.split("/")[:2])).exists()
+        stale = [k for k in self.index["changed"] if gone(k)]
+        for key in stale:
+            (BACKUP / key).unlink(missing_ok=True)
+        for folder in {"/".join(k.split("/")[:2]) for k in stale}:
+            shutil.rmtree(BACKUP / folder, ignore_errors=True)
+        self.index["changed"] = [k for k in self.index["changed"] if k not in stale]
+        self.index["added"] = [k for k in self.index["added"] if not gone(k)]
+        if stale:
+            self.save()
+        return len(stale)
+
     def restore(self):
         """Put every original back and remove what the patch added. Returns (restored, removed)."""
         restored = removed = 0
