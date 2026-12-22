@@ -22,6 +22,7 @@ if __name__ == '__main__':
 
 from arena.engine import Duel, prepare, prepare_workers
 from arena.art import ArtCache
+from arena.audit import flags
 from lumens_zh import ai
 from lumens_zh.paths import Game, DATA_DIR, ROOT
 
@@ -119,7 +120,9 @@ class Arena:
                         frame['active'] ^= 1
                         if frame['team']>=0:
                             frame['team'] ^= 1
-                    frames.append(frame)
+                    with self.lock:
+                        frames.append(frame)
+                        game['flags']=flags(frames)
                 order = slice(None,None,-1 if flip else 1)
                 result = self.duel.play(decks[order],versions[order],seed+i,lp,None,publish,
                                         production=True)

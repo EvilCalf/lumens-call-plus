@@ -58,3 +58,6 @@ dialog{max-width:min(640px,95vw);max-height:85vh;overflow:auto;color:inherit;pad
 dialog form{float:right}#info>img{width:36%;float:left;margin:0 20px 10px 0}#info{white-space:pre-line;line-height:1.8}
 @media(max-width:940px){main{grid-template-columns:1fr}aside{max-height:none}#field{min-height:0}header{padding:9px}#status{max-width:31%}}
 @media(max-width:580px){:root{--h:11vw}main{padding:4px}header small,.mark,.life{display:none}h1{font-size:16px}.badge{font-size:12px}.badge strong{font-size:15px}.pile,.card{font-size:9px}.pile b{font-size:14px}.controls{gap:4px}.controls button{padding:4px}.bar{padding:9px}.card em{font-size:8px}}
+
+#nextFlag,.entry .flag{color:#ffd689;font-size:13px}
+#nextFlag{margin-bottom:6px}

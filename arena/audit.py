@@ -33,6 +33,7 @@ def flags(frames):
     """Triage only: a frame is before the action, not a proof of avoidable loss."""
     notes = []
     attacks = set()
+    pending, canceled, previous = {}, {}, {}
     for i,f in enumerate(frames):
         seat = f['team']
         if seat < 0:
@@ -43,6 +44,27 @@ def flags(frames):
         if label.startswith('Attack with '):
             attacks.add(turn)
         tags = []
+        alternatives = [name for name,_ in f['scores'] if name!=label]
+        if label.startswith('Special Summon '):
+            if canceled.get(turn)==(label,f['sides']):
+                tags.append('retry_canceled_summon')
+            pending[turn]=label
+        elif label=='Cancel' and turn in pending:
+            canceled[turn]=(pending.pop(turn),f['sides'])
+        elif f['phase'] not in ('main1','main2') or label.startswith(('Activate ','Normal Summon ')):
+            pending.pop(turn,None)
+        if label=='End the turn' and f['active']==seat and f['phase'] in ('main1','main2'):
+            if sum(bool(c) for c in side['monsters'])>=2 and any(
+                    name.startswith('Special Summon ') for name in alternatives):
+                tags.append('ended_with_summon')
+            old=previous.get(turn)
+            if old and side.get('deck',0)<old.get('deck',0):
+                old_names={c[1] for c in old.get('hand',[]) if c}
+                added={c[1] for c in side.get('hand',[]) if c and c[1]}-old_names
+                if any(prefix+name in alternatives for name in added
+                       for prefix in ('Normal Summon ','Special Summon ','Activate ','Set ')):
+                    tags.append('unused_new_card')
+        previous[turn]=side
         if (f['turn']>1 and label=='End the turn' and f['active']==seat and
                 f['phase']=='main1' and turn not in attacks and
                 not any(rival['monsters']) and any(c and c[2]>0 and c[4] in ('attack',1) for c in side['monsters']) and
@@ -58,7 +80,8 @@ def flags(frames):
             tags.append('decision_over_10s')
         if tags:
             notes.append(dict(frame=i,step=f.get('step'),tags=tags,team=seat,
-                              turn=f['turn'],source=f.get('source'),label=label))
+                              turn=f['turn'],source=f.get('source'),label=label,
+                              alternatives=alternatives[:8]))
     return notes
 
 

@@ -187,10 +187,19 @@ function render(){
   const sources={new_line:'采用新路线',cached_line:'沿用已有路线',scored:'已比较候选',fallback:'无搜索分数 / 回退'}
   if(f?.source)score.prepend(el('p','',sources[f.source]||f.source))
   if(!score.children.length)score.append(el('p','',!f?'等待决策':f.team<0?'本局结束':'本步没有候选评分'))
+  const issues={passed_open_battle:'空场跳过战斗',own_field_emptied_extra_return:'己方清场并返回额外',
+    decision_over_10s:'决策超过 10 秒',retry_canceled_summon:'取消后重试同一召唤',
+    ended_with_summon:'仍有特召候选时结束',unused_new_card:'新入手的卡可用却结束'}
+  const marks=new Map((games[game]?.flags||[]).filter(n=>n.frame<frames.length).map(n=>[n.frame,n.tags.map(t=>issues[t]||t).join('、')]))
+  const next=$('nextFlag')
+  next.hidden=!marks.size
+  next.textContent='下一处待复查（'+marks.size+'）'
+  next.onclick=()=>jump([...marks.keys()].find(i=>i>index)??marks.keys().next().value)
   const h=$('history');h.replaceChildren()
   frames.forEach((step,i)=>{
     const x=el('button','entry '+players[step.team]+(index===i?' selected':''))
     x.append(el('b','','T'+step.turn+' · '+(players[step.team]||'终')),translate(step.label))
+    if(marks.has(i))x.append(el('strong','flag',' ⚑ '+marks.get(i)))
     x.onclick=()=>jump(i);h.append(x)
   })
   h.scrollTop=Math.max(0,(h.children[index]?.offsetTop||0)-h.clientHeight/2)
@@ -211,7 +220,7 @@ function refresh(){
   while(select.length>games.length)select.remove(select.length-1)
   games.forEach((x,i)=>{
     if(!select[i])select.add(new Option('',i))
-    select[i].text='第 '+(i+1)+' 局 · '+result(x)+' · '+x.turn+' 回合'
+    select[i].text='第 '+(i+1)+' 局 · '+result(x)+' · '+x.turn+' 回合'+(x.flags?.length?' · ⚑ '+x.flags.length:'')
   })
   select.value=game
   $('start').disabled=!teams.length||running

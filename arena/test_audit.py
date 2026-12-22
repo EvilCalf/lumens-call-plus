@@ -22,3 +22,15 @@ class AuditTest(unittest.TestCase):
         after = dict(frame,team=1,sides=[dict(empty,extra=1),empty])
         self.assertEqual(flags([dict(frame,label='Activate Test'),after])[0]['tags'],
                          ['own_field_emptied_extra_return'])
+
+    def test_review_marks_only_visible_alternatives_and_same_board_retries(self):
+        own=dict(monsters=[[1,'A'],[2,'B']],hand=[],deck=20,extra=2)
+        frame=dict(team=0,turn=1,active=0,phase='main1',label='Special Summon C',ms=5,
+                   sides=[own,dict(monsters=[])],scores=[])
+        cancel=dict(frame,label='Cancel')
+        self.assertEqual(flags([frame,cancel,frame])[0]['tags'],['retry_canceled_summon'])
+        self.assertFalse(flags([frame,cancel,dict(frame,turn=3)]))
+        after=dict(frame,sides=[dict(own,deck=19,hand=[[3,'D']]),frame['sides'][1]],label='End the turn')
+        self.assertFalse(flags([frame,after]))
+        after['scores']=[['Special Summon C',2],['Activate D',1]]
+        self.assertEqual(flags([frame,after])[0]['tags'],['ended_with_summon','unused_new_card'])

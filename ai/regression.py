@@ -814,6 +814,40 @@ fork=next(plan for plan in m._battle_plans(best,()) if plan[-1][-1][2]=='main2'
 weak=[w.rollout(m.replace(jobs[0],first_ids=fork,rollout=d)) for d in (0,1)]
 async def incomplete(batch):
     return [w.rollout(batch[0])]
+# Discover a missed Main 2 line without any prior plan.
+grid={jobs[0].candidate:{(d,('passive',())) for d in (0,1)}}
+expanded=list(weak)
+async def short_grid(batch):
+    rows=await galaxy_branches(batch)
+    return rows[:1] if any(t.rollout for t in batch) else rows
+assert not m.run_now(m._branch_search([jobs[0]],expanded,'break',grid,short_grid))
+assert expanded==weak
+assert m.run_now(m._branch_search([jobs[0]],expanded,'break',grid,galaxy_branches))
+assert all('Special Summon Constellar Pleiades' in o.result.line for o in expanded)
+# A previous turn plan earns continuity only for the common action prefix.
+assert not m.run_now(m._resume(sim,[jobs[0]],weak,'break',incomplete))
+strong=[w.rollout(m.replace(jobs[0],first_ids=route,rollout=d)) for d in (0,1)]
+assert not m._common_routes(strong[:1],strong[:1])
+missing_policy={jobs[0].candidate:{(0,('v5_body',()))}}
+assert not m._common_routes(strong[:1],strong,missing_policy)
+assert not m.run_now(m._resume(sim,[jobs[0]],weak,'break',galaxy_branches,missing_policy))
+shared=m._common_routes(strong[:1],strong)[route[0][0]]
+assert shared[:len(route)]==route
+def tie(other,wins=(),prefix=shared):
+    scores={0:100,1:other}
+    m._plan_tie(NS(_carry=route,_stable={route[0][0]:prefix}),[route[0][0],('o1',)],scores,wins)
+    return scores[0]
+assert tie(100)>100 and tie(101)==tie(100,[1])==tie(100,prefix=route[:1])==100
+split=m._common_routes(strong[:1],[strong[0],weak[1]])[route[0][0]]
+assert len(split)<len(route) and split==route[:len(split)]
+assert m.run_now(m._resume(sim,[jobs[0]],list(weak),'break',galaxy_branches))
+sim._carry=fork
+assert not m.run_now(m._resume(sim,[jobs[0]],list(strong),'break',galaxy_branches))
+sim._carry=route
+key=m._position_key(dict(team_lp=[8000,8000]))
+changed=(*route[0][:2],(*route[0][-1][:3],('different',),route[0][-1][-1]))
+assert w.rollout(m.replace(jobs[0],first_ids=(changed,))).result.error=='continuation mismatch'
+assert key!=m._position_key(dict(team_lp=[7900,8000]))
 assert not m.run_now(m._recheck(sim,[jobs[0]],weak,'break',incomplete))
 assert m.run_now(m._recheck(sim,[jobs[0]],weak,'break',galaxy_branches))
 assert all('Special Summon Constellar Pleiades' in o.result.line for o in weak)
@@ -1003,6 +1037,70 @@ object.__setattr__(strong,'_resistance',11999)
 weak=result(1,0,same,winner='them').result.state
 safe=result(1,0,same).result.state
 assert m._survival_points([weak]*7+[safe])>m._survival_points([strong]*8)
+
+def setup_prompt(cards,extra,goal,key):
+    t=game([],cards,key,8000,1,extra)
+    for _ in range(36):
+        p=w.snapshot(t).pending.prompt
+        if p.kind==goal: return t,p
+        j=0
+        if p.kind=='idle':
+            j=next(o.index for k in ('spsummon','activate','summon') for o in p.options if o.kind==k)
+        if p.kind=='select_card':j=(0,)
+        if p.kind=='select_place':j=(0,)
+        t=m.replace(t,key=t.key+'x',prefix=t.prefix+(p.encode(j),))
+    raise AssertionError(goal)
+def jobs_for(t,p):
+    return [m.replace(t,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='build:passive',horizon='next_turn',hide=False) for x in p.options]
+cases=[([93490856,20001443],(84815190,),'select_unselect','long'),([78868119,21565445]+[46986414]*5+[99243014],(33467872,),'option','diva'),([72776252]+[46986414]*5+[39354437],(),'effect_yn','ice')]
+for spec in cases:
+    t,p=setup_prompt(*spec)
+    jobs=jobs_for(t,p)
+    base=[w.rollout(m.replace(task,rollout=d,opponent='build:'+s)) for task in jobs
+          for s in ('passive',*m._orders) for d in (0,1)]
+    assert all(m._complete(o) for o in base)
+    if p.kind=='select_unselect':
+        intent=(2,'Special Summon Baronne de Fleur')
+        req=NS(turn=2,prompt='Select the card(s) to use as Synchro Material',
+               options=[NS(id='o0',kind='card',label='Swordsoul Token'),NS(id='o1',kind='finish',label='Cancel')])
+        def check_cancel(go,stop,prior=()):
+            scores={0:go,1:stop}
+            m._material_scores(req,[('o0',),('o1',)],scores,set(),[o.result for o in base],intent,prior)
+            return scores[1]
+        assert check_cancel(5453,6962)<5453 and check_cancel(-1000000,0)==0
+        req.options[1].label='Finish'
+        assert check_cancel(5453,6962,[intent])==6962
+        before=m._risk_rank(m._draw_scores(base)[0])
+        m.run_now(m._selection_search(jobs,base,'build',simulate))
+        after=m._draw_scores(base)[0]
+        assert m._risk_rank(after)>before and after.result.state.ours.monsters[0].atk==3000
+    else:
+        m.run_now(m._selection_search(jobs,base,'build',simulate))
+        best=max(m._draw_scores(base),key=m._risk_rank)
+        assert best.result.candidate==0
+        if p.kind=='option':
+            assert best.result.line[:2]==['Normal Summon Deep Sea Diva','Yes']
+        else:
+            assert best.result.state.ours.hand>base[-1].result.state.ours.hand
+    print('continuation',spec[-1],base[0].result.line[:3],flush=True)
+
+ice=game([20001443],[39354437,53742162],'erosion',8000,1)
+summoned=False
+for _ in range(50):
+    p=w.snapshot(ice).pending.prompt
+    if summoned and p.kind=='chain' and p.player==1 and any(x.card and x.card.code==53742162 for x in p.options):break
+    j=0
+    if p.kind=='idle':
+        summoned=not p.player
+        j=next(x.index for k in ('summon','sset','to_end') for x in p.options if x.kind==k)
+    if p.kind=='select_place':j=(0,)
+    if p.kind=='chain':j=next(x.index for x in p.options if x.kind=='pass')
+    ice=m.replace(ice,key=ice.key+'x',prefix=ice.prefix+(p.encode(j),))
+trap=jobs_for(ice,p)[0]
+yes,no=[w.rollout(m.replace(trap,opponent='react:passive+'+s)) for s in ('yes','no')]
+assert yes.result.line[0]=='Yes' and no.result.line[0]=='No'
+confirmed=w.rollout(m.replace(trap,first_ids=m._turn_plan(yes),opponent='react:passive+no'))
+assert m._complete(confirmed) and confirmed.result.line[0]=='Yes'
 
 # Play to completion without committing to a live host. Feed every actual
 # turn boundary, bypassing the normal search checkpoint only in this test.
