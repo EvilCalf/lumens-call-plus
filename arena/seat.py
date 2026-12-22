@@ -51,6 +51,11 @@ import ygo_host.duel.simulator as m
 from ygo_engine.config import DeckList, TeamConfig
 from ygo_ai.search.agent import SearchAgent
 
+if config.get('ai_log'):
+    # Diagnostics only: the seat log receives the AI's host.log lines.
+    import logging
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format='%(message)s')
+
 if plus:
     from ygo_ai.search.simulator import lua_index
     sys._MEIPASS = internal if production else os.path.dirname(binary)
@@ -289,11 +294,15 @@ def board(state):
 
 class Match(m._Rollout):
     def _absorb(self, step):
+        boundary = False
         for msg in step.messages:
             if isinstance(msg, m.NewTurn):
                 self.turn_team = msg.player
                 self._turn_start_lp()
-        return continuous(self, step)
+                if config.get('branch') and len(self.responses) > config['replay']:
+                    self.transitions = getattr(self,'transitions',0)+1
+                    boundary = self.transitions >= config['branch']['transitions']
+        return continuous(self, step) or boundary
 
     def _request(self, built):
         self.built = built
@@ -306,6 +315,18 @@ class Match(m._Rollout):
             # The recorded response overrides this cheap rollout pick in _our_choice.
             self.action = dict(label='replay',source='prefix',scores=[],batches=[],ms=0)
             return super()._pick(request)
+        branch = config.get('branch')
+        if branch and len(self.responses) == config['replay']:
+            labels = [o.label for o in request.options]
+            if labels != branch['options'] or self.team != branch['team']:
+                raise ValueError('branch menu or seat changed')
+            if branch['index'] is not None:
+                option = request.options[branch['index']]
+                if plus and request.kind == 'idle' and option.kind == 'spsummon':
+                    sim._summon_intent = (request.turn, option.label)
+                self.action = dict(label=option.label,source='forced',options=labels,
+                                   scores=[],batches=[],ms=0)
+                return [option.id], None
         agent.scores = []
         agent.traces = []
         agent.line_adopted = False
@@ -361,6 +382,8 @@ class Match(m._Rollout):
                            batches=sim.batches,
                            scores=[[label(ids), score] for ids,score in agent.scores],
                            ms=round((time.monotonic()-before)*1000))
+        if branch:
+            self.action['continuation'] = len(getattr(sim,'_carry',()))
         if config.get('probe') or production:
             self.action['native']=sim.native_sample
             self.action['legal']=set(answer.option_ids)<=names.keys()
