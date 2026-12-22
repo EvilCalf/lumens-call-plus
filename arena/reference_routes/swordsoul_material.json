@@ -1,0 +1,7 @@
+[
+  {
+    "kind": "select_unselect",
+    "options": ["Swordsoul Token", "Cancel"],
+    "index": 0
+  }
+]

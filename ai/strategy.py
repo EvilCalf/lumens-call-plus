@@ -2,36 +2,35 @@
 # comparing candidates so crossing an LP threshold never changes the rules.
 from dataclasses import replace
 
-#                  ATK   LP  cards traps  response armor recovery pressure forecast
+#                 ATK   LP  cards backrow  stops armor recovery pressure
 PROFILES = {
-    'build':     (.30, .25, 470, 240, 1.16, 1.05, 1.05, 1.20, .40),
-    'break':     (.45, .40, 450, 180,  .88,  .85,  .85,  .95, .30),
-    'react':     (.35, .35, 500, 210, 1.00, 1.15, 1.10, 1.35, .40),
-    'endgame':   (.42, .40, 600, 200,  .95, 1.10, 1.40, 1.05, .50),
+    'build':     (.22, .16,   0,   0, 1.48, 1.02, .00, .65),
+    'break':     (.43, .65, 390, 140,  .92,  .80, .72, .65),
+    'react':     (.30, .55,   0,   0, 1.10, 1.00, .00, .00),
 }
 
 
-def profile_for(request, first):
+def profile_for(request, first=None):
     view = request.view or {}
     viewer = view.get('viewer')
-    if view.get('turn_player', viewer) != viewer:
-        return 'react'
-    if request.turn <= 2 and first:
-        return 'build'
-    lp = view.get('team_lp') or ()
-    if request.turn >= 3 and lp and min(lp) <= 1500:
-        return 'endgame'
-    if request.turn >= 4 and view.get('duelists'):
-        hands = sum(len(d.get('hand') or ()) for d in view['duelists'])
-        board = sum(sum(bool(c) for c in s.get('monsters', ())) for s in view.get('sides', ()))
-        if hands + board <= 6:
-            return 'endgame'
-    return 'break'
+    active = view.get('turn_player') or viewer
+    if viewer and active != viewer:
+        # Both seats of a tag team share the turn.
+        from ygo_ai.search.agent import _team
+        if _team(active) != _team(viewer):
+            return 'react'
+    return 'build' if getattr(request, 'turn', 1) == 1 and first is not False else 'break'
 
 
 def _life(lp, weight):
     # Continuous at 1500. Near lethal each remaining LP has full value.
     return min(lp, 1500) + max(0, lp-1500) * weight
+
+
+def _own_life(state):
+    lp = max(0, state.ours.lp)
+    paid = getattr(state, '_own_lp_paid', 0)
+    return min(1500,lp) + .04*max(0,lp+paid-1500)
 
 
 _base_explain = explain
@@ -40,12 +39,41 @@ _base_explain = explain
 def explain(state, weights=DEFAULT_WEIGHTS):
     if state.winner is not None:
         return _base_explain(state, weights)
-    atk, lp, cards, traps, *_ = PROFILES[getattr(state, '_mode', 'break')]
+    mode = getattr(state, '_mode', 'break')
+    enemy_lp = max(0,state.theirs.lp-getattr(state,'_enemy_healed',0))
+    life = _own_life(state)
+    draws = min(3,getattr(state,'_own_draws',0))
+    if mode == 'break':
+        return {'enemy_lp': -enemy_lp,
+                'enemy_monsters': -sum(500 + .35 * max(0, power(monster))
+                                       for monster in state.theirs.monsters),
+                'enemy_monster_effects': -getattr(state, '_enemy_monster_effects', 0),
+                'enemy_backrow': -350 * state.theirs.spell_traps,
+                'uncertain_battle_removal': -getattr(state, '_uncertain_removal', 0),
+                'special_win_tie': getattr(state, '_special_win', 0) / 1_000_000,
+                'defense_tie': min(6000, getattr(state, '_break_reserve', 0)) / 1_000_000,
+                'own_lp_tie': .001*life/(life+2048),
+                'draw_tie': .001*draws,
+                'sample': getattr(state, '_sample_adjust', 0)}
+    atk, lp, cards, traps, *_ = PROFILES[mode]
+    if mode == 'react':
+        ours, rival = state.ours, state.theirs
+        enemy = sum(280 + .25*max(0,power(c)) for c in rival.monsters)
+        enemy += getattr(state, '_enemy_board', 0) + getattr(state, '_development', 0)
+        board = sum(200 + atk*max(0,power(c)) for c in ours.monsters)
+        board += 120*bool(ours.monsters) + getattr(state, '_tactics', 0)
+        # Bounded tiers leave every full point of the preceding tier intact.
+        return {'enemy_development': -round(enemy),
+                'own_board': min(30000,round(board))/262144,
+                'own_lp': .125*(life/(life+2048))/262144,
+                'unfinished': -850 if not state.horizon_reached else 0,
+                'sample': getattr(state, '_sample_adjust', 0)}
     if weights is DEFAULT_WEIGHTS:
         weights = replace(weights, board=atk, card=cards, backrow=traps, set_risk=260.,
                           lp_caution_per_hand=250., unfinished=850.)
     terms = _base_explain(state, weights)
-    terms['lp'] = _life(state.ours.lp, lp) - _life(state.theirs.lp, lp)
+    terms['lp'] = life - _life(enemy_lp, lp)
+    terms['effect_draws'] = draws*14
     # Card advantage alone can reward passing into an empty-board attack.
     # Use this only after the ordinary evaluator stops estimating swings.
     if state.horizon_reached:
@@ -55,26 +83,11 @@ def explain(state, weights=DEFAULT_WEIGHTS):
             return min(850, sum(c.atk for c in side.monsters if c.attack_position) * .32)
         terms['open_board'] = (open_board(state.ours, state.theirs)
                                - open_board(state.theirs, state.ours))
-    def reserve(side):
-        return 160 * min(2, side.hand) + 80 * min(2, side.set_traps)
-    terms['reserve'] = reserve(state.ours) - reserve(state.theirs)
-    terms['zone_cost'] = -getattr(state, '_zone_cost', 0)
     terms['tactics'] = getattr(state, '_tactics', 0)
-    terms['exposure'] = -getattr(state, '_exposure', 0)
+    terms['special_win'] = getattr(state, '_special_win', 0)
+    terms['combat'] = getattr(state, '_combat', 0)
     terms['sample'] = getattr(state, '_sample_adjust', 0)
     return terms
-
-def opening(opts,scores,db):
-    # Don't bury a usable engine under backrow on turn one.
-    active={c for o in opts.values() if o.kind=='activate' and o.details.get('card_type')=='spell'
-            and (c:=o.details.get('code')) and any('CATEGORY_SEARCH' in r[16] or
-            'CATEGORY_SPECIAL_SUMMON' in r[16] for r in db().get(str(c),()))}
-    if active:
-        for i,o in opts.items():
-            if o.details.get('code') in active:
-                scores[i]+=600 if o.kind=='activate' else -1200
-            if o.kind=='end_turn':
-                scores[i]-=600
 
 def paired(outputs, log):
     groups={}

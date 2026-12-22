@@ -46,15 +46,24 @@ V6612 = "e9f8af1377f04d4919563752a9e97800fdc814783cfae06e856e413d634977af"
 V6613 = "8742c5511dc6b2a045b895947e3b7bc20972df185b5585ba6cabe5ea7ac132f4"
 V6614 = "e3f977c787dcb9c90704e9f555d97c3a3dc777f7af5eef6fd6e00e6379e69bab"
 V6615 = "7e50b7b280e681cc45eff9e183e80574f9f0211beeb93c5063637eee4ba18175"
-PLUS = "2bb7fbed04b09a396e6d3a37d5c441080c859dbc47a1ed24adcc5bba35390bf4"
-LABEL = "V6.6.16"
+V6616 = "2bb7fbed04b09a396e6d3a37d5c441080c859dbc47a1ed24adcc5bba35390bf4"
+V6617 = "4624eb970ec171d8c9c7a8a3bd80ec02154fcfa9a5c83d00cc2ca6e0a0b5d6d9"
+V6618 = "86b3100afdeb498139b06625361cfb36cb92c70d99c8835bd9c4d8883fcf610d"
+V70 = "3aeec9a8a4ba699073aaf0203037e82077ece1a372fb38039ff47655783f7a9d"
+V71 = "49cb6553cd9c9b07ffbf22d677f350a22998d4011d6b4eee07a8012df5218605"
+V72 = "5aded3a5ae8e525868d76c688fc55316a2d7893c7014e4700cccc6f15288fb67"
+V73_DEV = "950689fac9d63f977bf5f5f97bbe751c89ad841b95841a63e3035228a8fe3846"
+V73 = "41d867039edaf82ecf1f364c12b810cb568b564530e4e27c437dad6c73b1fa85"
+V74 = "ee3d8da0889599c8d257965c5ae019fa71ffbff22a01de21edb81290fe0844ac"
+PLUS = "8b410f36b43ba5ba8fde7f14099e9cc2410533f9f6b13352c3c00f7e49683c96"
+LABEL = "V7.5"
 # Installed builds whose AI modules match STOCK and pass ai/test.ps1 and arena/smoke.py.
 GAME_VERSIONS = ("0.2.2075", "0.2.2079")
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
             V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7",
             V58: "V5.8", V60: "V6.0", V61: "V6.1", V62: "V6.2", V63: "V6.3",
             V64: "V6.4", V65: "V6.5", V651: "V6.5.1", V66: "V6.6", V661: "V6.6.1",
-            V662: "V6.6.2", V663: "V6.6.3", V664: "V6.6.4", V665: "V6.6.5", V666: "V6.6.6", V667: "V6.6.7", V668: "V6.6.8", V669: "V6.6.9", V6610: "V6.6.10", V6611: "V6.6.11", V6612: "V6.6.12", V6613: "V6.6.13", V6614: "V6.6.14", V6615: "V6.6.15", PLUS: LABEL}
+            V662: "V6.6.2", V663: "V6.6.3", V664: "V6.6.4", V665: "V6.6.5", V666: "V6.6.6", V667: "V6.6.7", V668: "V6.6.8", V669: "V6.6.9", V6610: "V6.6.10", V6611: "V6.6.11", V6612: "V6.6.12", V6613: "V6.6.13", V6614: "V6.6.14", V6615: "V6.6.15", V6616: "V6.6.16", V6617: "V6.6.17", V6618: "V6.6.18", V70: "V7.0", V71: "V7.1", V72: "V7.2", V73_DEV: "V7.3 preview", V73: "V7.3", V74: "V7.4", PLUS: LABEL}
 
 
 def slots(binary):
@@ -89,7 +98,7 @@ def status():
         value = fingerprint(host.HOST.read_bytes())
     except (OSError, KeyError, ValueError, EOFError):
         return "无法识别"
-    if value in (V60, V61, V62, V63, V64, V65, V651, V66, V661, V662, V663, V664, V665, V666, V667, V668, V669, V6610, V6611, V6612, V6613, V6614, V6615, PLUS) and not index_path().is_file():
+    if value in (V60, V61, V62, V63, V64, V65, V651, V66, V661, V662, V663, V664, V665, V666, V667, V668, V669, V6610, V6611, V6612, V6613, V6614, V6615, V6616, V6617, V6618, V70, V71, V72, V73_DEV, V73, V74, PLUS) and not index_path().is_file():
         return VERSIONS[value] + "（缺少效果索引，请选 A 修复）"
     return VERSIONS.get(value, "未支持的版本")
 

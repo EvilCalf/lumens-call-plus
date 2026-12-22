@@ -107,7 +107,7 @@ async def check_pool():
     try:
         child=await asyncio.wait_for(asyncio.wrap_future(executor.submit(os.getpid)),15)
         assert child!=os.getpid()
-        root=replace(task,hide=True,horizon='next_turn',opponent='passive')
+        root=replace(task,hide=True,horizon='end_of_turn',opponent='passive')
         for step in range(32):
             pending=worker.snapshot(root).pending
             assert pending is not None

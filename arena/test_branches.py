@@ -1,6 +1,6 @@
 import unittest
 
-from arena.branches import cancellation, plan, verdict
+from arena.branches import cancellation, first_choice_difference, plan, verdict
 
 
 class BranchTests(unittest.TestCase):
@@ -26,6 +26,16 @@ class BranchTests(unittest.TestCase):
         self.record['responses'].pop(0)
         with self.assertRaises(ValueError):
             plan(self.record,1,None)
+
+    def test_reference_material_menu_and_score(self):
+        self.root['kind']='select_unselect'
+        self.assertEqual(plan(self.record,1,None), (self.root,[None]))
+        root=dict(step=1,team=0,options=['Material','Cancel'])
+        natural=dict(root,label='Cancel',scores=[['Material',10],['Cancel',20]])
+        reference=dict(root,label='Material',scores=[])
+        diff=first_choice_difference([{'actions':[natural]},{'actions':[reference]}],0)
+        self.assertTrue(diff['comparable_menu'])
+        self.assertEqual(diff['reference_scores'],[10])
 
     def test_hold_is_not_an_error(self):
         self.assertEqual(verdict([dict(outcome='open',label='End'),

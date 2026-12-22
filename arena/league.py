@@ -51,6 +51,20 @@ def schedule(ids, rounds, seed):
         order = [order[0], order[-1], *order[1:-1]]
 
 
+def mirror_schedule(ids, count, seed):
+    """Draw decks before assigning one shared deal seed per seat swap."""
+    order=sorted(ids)
+    if not 1<=count<=len(order):
+        raise ValueError(f'mirror deck count must be between 1 and {len(order)}')
+    rng=random.Random(seed)
+    for i,deck in enumerate(rng.sample(order,count)):
+        block=f'mirror-{i:03}'
+        draw_seed=rng.randrange(2**31)
+        for seat in range(2):
+            yield dict(id=f'{block}-{seat}',block=block,decks=(deck,deck),
+                       seed=draw_seed,seat=seat,mirror=True)
+
+
 @contextmanager
 def writer_lock(path):
     """Windows releases the byte lock even if the runner is terminated."""
@@ -103,7 +117,8 @@ def report(db):
             stats[index].extend(r['ms'][seat if index==0 else 1-seat])
             for k,n in r.get('limits',[{},{}])[seat if index==0 else 1-seat].items():
                 limits[index][k] = limits[index].get(k,0)+n
-    blocks = [sum(v)/4 for v in by_block.values() if len(v)==4]
+    sizes={g['block']:2 if g.get('mirror') else 4 for g,_ in rows}
+    blocks=[sum(v)/len(v) for key,v in by_block.items() if len(v)==sizes[key]]
     def mean(v):
         return round(sum(v)/len(v),4) if v else None
     def latency(v):
@@ -132,7 +147,8 @@ def run(args, db):
     decks = {d['id']:{k:d[k] for k in ('main','extra')} for d in entries}
     if len(decks)!=len(entries):
         raise ValueError('duplicate built-in deck IDs')
-    games = list(schedule(decks,args.rounds,args.seed))
+    games = list(mirror_schedule(decks,args.mirrors,args.seed) if args.mirrors else
+                 schedule(decks,args.rounds,args.seed))
     with tempfile.TemporaryDirectory(prefix='lumens-league-') as tmp:
         folder = Path(tmp)
         prepare(folder)
@@ -156,6 +172,8 @@ def run(args, db):
                         rounds=args.rounds, seed=args.seed, lp=args.lp, speed=args.speed,
                         max_jobs=args.max_jobs, timeout=args.timeout, workers=args.workers,
                         info='version-default', engine='arena-python')
+        if args.mirrors:
+            manifest.update(mirrors=args.mirrors)
         plan(db,manifest,games)
         pending = [json.loads(row[0]) for row in db.execute('SELECT spec FROM games WHERE result IS NULL ORDER BY id')]
         if args.limit:
@@ -250,6 +268,7 @@ def main():
     p.add_argument('--report',action='store_true')
     p.add_argument('--baseline',default='55b0188',help='Git revision or original')
     p.add_argument('--rounds',type=int,default=2)
+    p.add_argument('--mirrors',type=int,default=0,help='sample N decks and play each against itself with an AI seat swap')
     p.add_argument('--seed',type=int,default=42)
     p.add_argument('--lp',type=int,choices=(4000,8000),default=8000)
     p.add_argument('--speed',choices=('fast','normal','full'),default='fast')
@@ -262,7 +281,7 @@ def main():
         with sqlite3.connect(a.db.resolve().as_uri()+'?mode=ro',uri=True) as db:
             print(json.dumps(report(db),indent=2))
         return
-    if not 1<=a.workers<=16 or a.timeout<1 or min(a.limit,a.max_jobs)<0 or (a.max_jobs and a.speed=='full'):
+    if not 1<=a.workers<=16 or a.timeout<1 or min(a.limit,a.max_jobs,a.mirrors)<0 or (a.max_jobs and a.speed=='full'):
         p.error('invalid worker count, timeout, limit, or fixed-work setting')
     a.db.parent.mkdir(parents=True,exist_ok=True)
     with writer_lock(a.db),sqlite3.connect(a.db) as db:

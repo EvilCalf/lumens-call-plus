@@ -84,6 +84,30 @@ def response_percent(event, condition):
     return 85 if 'PHASE_MAIN' in window else 100
 
 
+def coverage(event, condition, category):
+    """Monster, spell, trap, summon and battle response windows."""
+    if 'ATTACK_ANNOUNCE' in event or 'BATTLE' in event or 'DAMAGE' in event:
+        return 16
+    if 'SUMMON' in event and 'CHAINING' not in event:
+        return 8
+    if event == 'EVENT_CHAINING':
+        mask = 0
+        for bit, label in ((1, 'MONSTER'), (2, 'SPELL'), (4, 'TRAP')):
+            if re.search(r'(?:IsActiveType|IsHasType)\([^)]*\bTYPE_' + label + r'\b', condition):
+                mask |= bit
+        if 'IsMonsterEffect' in condition:
+            mask |= 1
+        if re.search(r'IsHasType\(EFFECT_TYPE_ACTIVATE\)', condition):
+            mask |= 6
+        if 'IsSpellTrapEffect' in condition:
+            mask |= 6
+        return mask or 7
+    if ('CATEGORY_DISABLE' in category or 'CATEGORY_DESTROY' in category
+            or 'CATEGORY_REMOVE' in category):
+        return 1
+    return 31
+
+
 def row(e, funcs, kind):
     typ, event, cat = (e.get(k, '') for k in ('Type', 'Code', 'Category'))
     cond, target, cost, op = (referenced(e.get(k, ''), funcs)
@@ -118,27 +142,51 @@ def row(e, funcs, kind):
                 stop = 630
             else:
                 stop = 750
+        elif 'EFFECT_CANNOT_ATTACK_ANNOUNCE' in op and re.search(r'SetTargetRange\(0,\s*1\)', op):
+            stop = 680
     armor = PROTECT.get(event, 0)
-    lock = (event in LOCK and not (event == 'EFFECT_CANNOT_ATTACK' and 'TYPE_SINGLE' in typ)
+    lock = (event in LOCK and not ('TYPE_SINGLE' in typ and 'TYPE_FIELD' not in typ)
+            or event == 'EFFECT_DISABLE' and 'TYPE_FIELD' in typ
             or event == 'EFFECT_TO_GRAVE_REDIRECT' and 'LOCATION_REMOVED' in e.get('Value',''))
+    if re.fullmatch(r'[^,]+,\s*0', e.get('TargetRange','')):
+        lock = False
     revive = 'CATEGORY_SPECIAL_SUMMON' in cat and bool(zone & 16) and 'GetHandler()' in op
     recycle = 360 if revive or event == 'EVENT_TO_GRAVE' else 0
     starter = 'CATEGORY_SEARCH' in cat or ('CATEGORY_SPECIAL_SUMMON' in cat and 'LOCATION_DECK' in target)
-    if not (stop or armor or lock or recycle or starter or 'TYPE_IGNITION' in typ):
+    activation = 'TYPE_ACTIVATE' in typ and bool(kind & (4 | 65536))
+    if not (stop or armor or lock or recycle or starter or activation or 'TYPE_IGNITION' in typ or 'CATEGORY_DRAW' in cat):
         return
     # Keep a zero-score record so text fallback cannot restore an own-turn negate.
+    check = e.get('Condition', '')
+    window = response_percent(event, funcs.get(check, check))
     if stop:
-        check = e.get('Condition', '')
-        stop = round(stop * response_percent(event, funcs.get(check, check)) / 100)
+        stop = round(stop * window / 100)
+    if activation and not window:
+        typ += ':OWN_TURN_ONLY'
     detach = re.search(r'DetachFromSelf\(\s*(\d+)|CheckRemoveOverlayCard\(\s*\w+,\s*(\d+)', cost)
     materials = int(detach[1] or detach[2]) if detach else 0
-    discard = 'DiscardHand' in cost or 'DiscardFromHand' in cost
+    discard_count = re.search(r'(?:DiscardHand\([^,\n]+,[^,\n]+,\s*|DiscardFromHand\(\s*)(\d+)', cost)
+    discard = int(discard_count[1]) if discard_count else int('DiscardHand' in cost or 'DiscardFromHand' in cost)
     lp = re.search(r'(?:PayLPCost\(\s*tp,\s*|Cost\.PayLP\(\s*)(\d+)', cost)
     shared = bool(re.search(r',\s*(?:\{?\s*id\b|\d{5,})', e.get('CountLimit','')))
+    own_body = bool(re.search(r'Duel\.CheckReleaseGroupCost\(\s*tp\s*,', cost+' '+target)
+                    or re.search(r'IsExistingTarget\([^;\n]+,\s*tp\s*,\s*LOCATION_MZONE\s*,\s*0\s*,',target))
+    races = set(re.findall(r'\bRACE_(\w+)',cost if 'CheckReleaseGroupCost' in cost else target))
+    race = {'WINGEDBEAST':512, 'ZOMBIE':16, 'REPTILE':524288}.get(next(iter(races)),0) if len(races)==1 else 0
+    enemy_grave = bool(re.search(r'IsExistingTarget\([^;\n]+,\s*tp\s*,\s*0\s*,\s*LOCATION_GRAVE\s*,', target))
     # Fields 1..10 match strategy.classify. Keep timing and limits for inspection.
-    return [zone, stop, armor, recycle, materials, int(discard), int(shared), int(starter),
+    burn = [0, 0]
+    if activation and 'CATEGORY_DAMAGE' in cat and re.search(r'SetTargetPlayer\(1\s*-\s*tp\)', target):
+        scaled = re.search(r'GetFieldGroupCount\(1\s*-\s*tp,\s*LOCATION_(MZONE|ONFIELD),\s*0\)\s*\*\s*(\d+)', target)
+        fixed = re.search(r'SetTargetParam\((\d+)\)', target)
+        if scaled:
+            burn = [2 if scaled[1]=='MZONE' else 3, int(scaled[2])]
+        elif fixed and re.search(r'if chk==0 then return true end', target):
+            burn = [1, int(fixed[1])]
+    return [zone, stop, armor, recycle, materials, discard, int(shared), int(starter),
             int(revive), int(lock), int(equip), int(lp[1]) if lp else 0, event, typ,
-            e.get('CountLimit',''), e.get('Condition','')[:60], cat]
+            e.get('CountLimit',''), e.get('Condition','')[:60], cat, coverage(event, cond, cat),
+            [int(own_body),race,int(enemy_grave)], burn]
 
 
 def chain_value(effect, funcs):
@@ -160,6 +208,24 @@ def chain_value(effect, funcs):
         if count and count[1] == '1' and cat in ('CATEGORY_DRAW', 'CATEGORY_DRAW+CATEGORY_RECOVER'):
             return -240
     return 0
+
+
+BOTH = re.compile(r'GetMatchingGroup(?:Count)?\([^,]*,\s*tp,\s*LOCATION_\w+(?:\s*[+|]\s*LOCATION_\w+)*\s*,'
+                  r'\s*LOCATION_\w+')
+
+
+def wipe(src, kind):
+    """Spells that destroy or banish every card in a zone on both fields, such as Dark Hole."""
+    if not kind & 2:
+        return False
+    _, effects, funcs = declarations(src)
+    for e in effects:
+        cat = e.get('Category', '')
+        if 'TYPE_ACTIVATE' in e.get('Type', '') and ('CATEGORY_DESTROY' in cat or 'CATEGORY_REMOVE' in cat):
+            body = referenced(e.get('Target', ''), funcs) + referenced(e.get('Operation', ''), funcs)
+            if BOTH.search(body) and not re.search(r'Select(?:MatchingCard|Target)', body):
+                return True
+    return False
 
 
 def parse(src, kind, union=True, threats=None, code=None):
@@ -209,17 +275,22 @@ def compile_index(game=None):
                 kinds.setdefault(code, kind)
     if not kinds:
         raise ValueError('没有找到可用的卡片数据库')
-    index, seen, threats = {}, set(), {}
+    index, seen, threats, wipes = {}, set(), {}, []
     for code, raw in scripts(root):
         if code in seen:
             continue
         seen.add(code)
-        rows = parse(raw.decode('utf-8-sig', errors='replace'), kinds.get(code, 0), union, threats, code)
+        src = raw.decode('utf-8-sig', errors='replace')
+        rows = parse(src, kinds.get(code, 0), union, threats, code)
         if rows:
             index[code] = rows
+        if wipe(src, kinds.get(code, 0)):
+            wipes.append(code)
     if not index:
         raise ValueError('未解析出有效卡片效果')
     print(f'Lua 效果索引：{len(index)} / {len(seen)} 张卡，{sum(map(len,index.values()))} 条评分记录')
     print(f'连锁威胁：{len(threats)} 张卡')
+    print(f'双方全场破坏：{len(wipes)} 张魔法')
     index['_threats'] = threats
+    index['_wipes'] = wipes
     return zlib.compress(json.dumps(index, separators=(',', ':')).encode(), 6)

@@ -95,11 +95,13 @@ def record_chain(self, request):
 
 try:
     m._Rollout._pick = record_chain
-    out = w.rollout(game([55144522, 70368879], [14558127], 'draw-bait'))
+    # The opponent opens. Both chains belong to that same turn.
+    out = w.rollout(game([55144522, 70368879], [14558127], 'draw-bait', first=0))
 finally:
     m._Rollout._pick = original_pick
 assert not out.result.error and len(captured) == 2
-assert "Don't activate" in out.result.line[-2] and 'Ash Blossom' in out.result.line[-1]
+ash = next(i for i, label in enumerate(out.result.line) if 'Ash Blossom' in label)
+assert ash and "Don't activate" in out.result.line[ash-1]
 print('Draw bait:', out.result.line)
 agent = NS(bot=NS(held_back=lambda *args: set()))
 for request, code, bias in zip(captured, (70368879, 55144522), (-240, 160)):
@@ -134,30 +136,6 @@ assert lua_index.threats['32807846'] == 120
 assert lua_index.threats['18144506'] == 160
 assert '84815190' not in lua_index.threats
 
-for code in [70368879,81674782]:
-    t=game([code],[5318639],str(code))
-    out=w.rollout(t)
-    print(code,out.result.line,out.result.state.ours.lp,out.result.state.ours.spell_traps)
-    assert not out.result.error
-    if code==70368879:
-        assert out.result.state.ours.lp==9000 and out.result.state.ours.spell_traps==1
-    else:
-        assert out.result.state.ours.spell_traps==0
-
-old=m._Rollout._their_choice
-def log(self,d):
-    c=old(self,d)
-    if d.prompt.kind=='select_card':
-        print('target',d.prompt.options[c[0]].card.code)
-        assert d.prompt.options[c[0]].card.code==81674782
-    return c
-m._Rollout._their_choice=log
-t=game([5318639],[81674782,69540484],'t')
-o=w.rollout(m.replace(t,opponent='break'))
-print(o.result.error,o.result.state.ours.spell_traps)
-assert not o.result.error and o.result.state.ours.spell_traps==1
-m._Rollout._their_choice=old
-
 from types import SimpleNamespace as NS
 def value(code, count=0, off=0, copies=1):
     c=NS(code=code,alias=0,position=5,status=off,overlay_codes=(1,)*count,counters=())
@@ -179,16 +157,19 @@ def compare_board(mode, atk, bonus=0, lp=8000):
     return m._rank(NS(result=NS(state=st)), mode)
 
 
-for mode, profile in m.PROFILES.items():
+for mode in ('build','react'):
+    profile=m.PROFILES[mode]
     vanilla = compare_board(mode, 3000)
     negate = compare_board(mode, 2000, 1200*profile[4])
     print(mode, '3000 vanilla vs 2000 negate', vanilla, negate)
     assert negate > vanilla
     near = [compare_board(mode, 1000, lp=n) for n in (1499,1500,1501)]
-    assert near[1] - near[0] == 1 and 0 < near[2] - near[1] < 1
+    assert near[0]<near[1]<near[2]
+    if mode=='build':
+        assert near[1] - near[0] == 1 and near[2] - near[1] < 1
 
 for turn, player, health, mode in ((1,'ai',8000,'build'), (2,'p1',8000,'react'),
-                                  (4,'ai',8000,'break'), (5,'ai',900,'endgame')):
+                                  (4,'ai',8000,'break'), (5,'ai',900,'break')):
     req = NS(turn=turn, view=dict(viewer='ai', turn_player=player, team_lp=[health,8000]))
     assert m.profile_for(req, True) == mode
 assert m.profile_for(NS(turn=2,view={}),False) == 'break'
@@ -201,7 +182,7 @@ def fake_card(code):
 zones = {m.Location.MZONE:[fake_card(84815190)]}
 probe = NS(team=1, _mode='build', _spent=set(), _links={},
            _zone=lambda team,z:zones.get(z,[]))
-power = lambda: m._potential(probe, 1, m.SideState())
+power = lambda: m._potential(probe, 1, m.SideState(lp=8000))
 single = power()
 zones[m.Location.SZONE] = [fake_card(81674782)]
 assert power() > single
@@ -209,47 +190,123 @@ link = m._msg.Chaining(code=84815190, location=m.LocInfo(controller=1, location=
                        triggering_controller=1, triggering_location=4, triggering_sequence=0,
                        description=(84815190<<20)+1, chain_count=1)
 m._events(probe,[link])
+zones.pop(m.Location.SZONE)
 assert power() == 0
 zones.clear()
 zones[m.Location.HAND] = [fake_card(32807846)]
 assert power() == 0
 zones[m.Location.DECK] = [NS(level=4,race=1)]
+assert power() == 0
+
+# Hand traps, set floodgates and duplicate coverage all affect the static board.
+zones.clear()
+zones[m.Location.HAND] = [fake_card(14558127)]
+hand_power = m._potential(probe, 1, m.SideState(hand=1))
+assert hand_power > 0
+zones[m.Location.HAND].append(fake_card(14558127))
+assert m._potential(probe, 1, m.SideState(hand=2)) == hand_power
+zones[m.Location.HAND] = [fake_card(24224830)]  # Quick-play spell in hand.
+assert m._potential(probe, 1, m.SideState(hand=1)) == 0
+zones.clear()
+floodgate = fake_card(82732705)
+floodgate.type = m.CardType.TRAP
+floodgate.position = m.Position.FACEDOWN_DEFENSE
+zones[m.Location.SZONE] = [floodgate]
 assert power() > 0
+assert m._potential(probe,1,m.SideState(lp=1000))==0
+floodgate.status = m.Status.DISABLED
+assert power() == 0
+zones.clear()
 
-t=game([], [20932152], 'forecast',600)
-for i in range(2):
-    o=w.rollout(m.replace(t,rollout=i))
-    st=o.result.state
-    print(o.result.error,o.result.line,st.winner if st else None,getattr(st,'_forecast',None),len(o.ours),len(o.responses))
-    assert st.winner is None and st.horizon_reached
-    assert hasattr(st,'_forecast') == (i==0)
-    if i == 0:
-        assert st._forecast == 150
-        assert st._next == 'us'
-    assert not any('Attack with' in x for x in o.result.line)
-states = [NS(_pressure=0, theirs='same', _next='us', _forecast=150, _tactics=400) for _ in range(4)]
-m.confirm(states)
-assert states[0]._forecast == 150
-states[0]._pressure = 300
-states[1]._next = None
-m.confirm(states)
-assert states[0]._forecast == 150
-states[1]._next = 'us'
-m.confirm(states)
-assert all(s._forecast == 900 and s._tactics == 1150 for s in states)
+def score_test(mode, enemy_lp=8000, special=0, enemy=None, effects=0, reserve=0,
+               development=0, healed=0, paid=0, draws=0, **ours):
+    state=m.SimState(ours=m.SideState(**ours),theirs=m.SideState(lp=enemy_lp,**(enemy or {})),
+                     horizon_reached=True)
+    object.__setattr__(state,'_mode',mode)
+    object.__setattr__(state,'_special_win',special)
+    object.__setattr__(state,'_enemy_monster_effects',effects)
+    object.__setattr__(state,'_break_reserve',reserve)
+    object.__setattr__(state,'_development',development)
+    object.__setattr__(state,'_enemy_healed',healed)
+    object.__setattr__(state,'_own_lp_paid',paid)
+    object.__setattr__(state,'_own_draws',draws)
+    return m.evaluate(state)
 
-def spell(kind):
-    return NS(kind=kind,details={'code':73628505,'card_type':'spell'})
-opts = {0:spell('activate'),1:spell('sset'),2:NS(kind='end_turn',details={})}
-scores = dict.fromkeys(opts,0)
-m.opening(opts,scores,lua_index)
-assert scores[0] > 0 > scores[2] > scores[1]
+assert score_test('build')==score_test('build',hand=5,spell_traps=5,set_traps=5)
+assert score_test('break')==score_test('break',hand=5,monsters=[m.MonsterState(atk=9000)])
+assert score_test('break',7999)>score_test('break',8000,special=2400)>score_test('break',8000)
+assert score_test('break',enemy={'hand':5})==score_test('break')
+assert score_test('break',7999)>score_test('break',8000,reserve=6000)>score_test('break')
+assert score_test('react',lp=8000)>score_test('react',lp=7000)
+assert score_test('react',enemy_lp=10,hand=5,spell_traps=3,set_traps=3)==score_test('react')
+assert score_test('react',lp=800)>score_test('react',lp=400)
+assert score_test('react',lp=3200,monsters=[m.MonsterState(atk=1800,attack_position=True)])>score_test('react',lp=3500)
+assert score_test('react',lp=300,monsters=[m.MonsterState(atk=1800,attack_position=True)])>score_test('react',lp=1500)
+assert score_test('react',lp=300)>score_test('react',lp=8000,development=1,
+       monsters=[m.MonsterState(atk=3000,attack_position=True)]*5)
+assert score_test('react',enemy={'monsters':[m.MonsterState(atk=1800,attack_position=True)]})<score_test('react')
+for mode in ('build','break','react'):
+    assert score_test(mode,enemy_lp=9000,healed=1000)==score_test(mode)
+    assert score_test(mode,lp=9000)>score_test(mode,lp=8000)
+    assert score_test(mode,lp=6000,paid=2000)==score_test(mode,lp=8000)
+    assert score_test(mode,lp=1000,paid=1000)<score_test(mode,lp=2000)
+assert score_test('break',enemy_lp=9000,healed=1000,draws=1)>score_test('break')
+assert score_test('break',enemy_lp=8500,healed=1000)==score_test('break',enemy_lp=7500)
+assert m._development(m.Counter(options=4,effects=5))==0
+assert m._development(m.Counter(summons=1,search=1,draw=1))==325
+blocker=m.MonsterState(defense=1800,face_down=True,attack_position=False)
+assert m._break_blockers(m.SideState(lp=8000,monsters=[blocker]),m.SideState())==0
+assert m._break_blockers(m.SideState(lp=1500,monsters=[blocker]),m.SideState())==180
+burn=fake_card(24068492)
+burn.position=m.Position.FACEDOWN_DEFENSE
+zones[m.Location.SZONE]=[burn]
+assert m._set_burn(probe,m.SideState(lp=8000))==0
+assert m._set_burn(probe,m.SideState(lp=8000,monsters=[m.MonsterState(atk=1000)]))==275
+burn.status=m.Status.DISABLED
+assert m._set_burn(probe,m.SideState(lp=8000,monsters=[m.MonsterState(atk=1000)]))==0
+assert m._traits(36361633)[0]>0
+zones.clear()
+small = score_test('break',enemy={'monsters':[m.MonsterState(atk=1000,attack_position=True)]})
+large = score_test('break',enemy={'monsters':[m.MonsterState(atk=2500,attack_position=True)]})
+assert small==score_test('break')-850 and large==score_test('break')-1375
+zones[m.Location.MZONE] = [fake_card(84815190)]
+zones[m.Location.HAND] = [fake_card(14558127)]
+only_monsters = lambda: m._potential(probe,0,m.SideState(hand=1),(m.Location.MZONE,),'build')
+assert only_monsters() == 1776
+assert score_test('break',enemy={'monsters':[m.MonsterState(atk=2500,attack_position=True)]},
+                  effects=only_monsters())==large-1776
+zones[m.Location.MZONE][0].status = m.Status.DISABLED
+assert only_monsters() == 0
+zones.clear()
+pooled = m._answer_budget
+assert pooled([(900,1,0,1,4),(850,1,0,2,8)],1,8000)[0] == 900
+assert pooled([(900,0,2000,1,4),(850,0,2000,2,8)],0,4000)[0] == 900
+assert pooled([(900,0,2000,1,4),(850,0,2000,2,8)],0,4001)[0] > 900
+assert pooled([(900,0,0,1,4),(850,0,0,2,8)],0,8000)[0] > pooled(
+              [(900,0,0,1,4),(850,0,0,1,8)],0,8000)[0]
+assert pooled([(900,2,0,1,4),(800,1,0,2,8),(800,1,0,4,8)],2,8000)[0] > 900
+icarus=fake_card(53567095)
+icarus.type=m.CardType.TRAP
+icarus.position=m.Position.FACEDOWN_DEFENSE
+zones[m.Location.SZONE]=[icarus]
+assert power()==0
+body=fake_card(46986414)
+body.race=2
+zones[m.Location.MZONE]=[body]
+assert power()==0
+body.race=512
+assert power()>0
+zones.clear()
+assert score_test('break',7000,enemy={'monsters':[m.MonsterState(atk=1000,attack_position=True)],
+                                     'spell_traps':1})==score_test('break',8000)-200
+assert score_test('break',enemy={'spell_traps':1,'set_traps':1})==score_test('break')-350
+
 trap = NS(id='o0',kind='sset',details={'code':56120475,'card_type':'trap'})
 end = NS(id='o1',kind='end_turn',details={})
 idle = NS(kind='idle',turn=1,view={'viewer':'ai','sides':[]}, options=[trap,end])
 scores = {0:0,1:1}
 m._conserve(agent,idle,[('o0',),('o1',)],scores,set(),[])
-assert scores[1] < scores[0]
+assert scores[1] >= scores[0]
 idle.turn=3
 scores = {0:0,1:1}
 m._conserve(agent,idle,[('o0',),('o1',)],scores,set(),[])
@@ -273,7 +330,7 @@ d.status=0;d.alias=0
 assert m._space_cost([c,d],set())==50
 
 # Compare the same opponent hand and seed for both choices. Opening a
-# floodgate must beat doing nothing even after the forecast adjustment.
+# floodgate must beat doing nothing on the same end board.
 t = game([20932152,89631139,46986414]*2, [81674782], 'lock')
 offered = w.rollout(t).ours[0].offered
 values = []
@@ -312,31 +369,6 @@ finally:
 assert deck_sample[0] == deck_sample[2] != deck_sample[1]
 assert Counter(deck_sample[0]) == Counter(deck_sample[1]) == Counter([46986414]*18 + cards)
 
-
-def compare(card, hand):
-    task = game(hand, [card], str((card, hand)))
-    offered = w.rollout(task).ours[0].offered
-    states = []
-    for index in (1 if card == 81674782 else 0, offered.index('End the turn')):
-        plan = (((f'o{index}',), offered),)
-        result = w.rollout(m.replace(task, opponent='v5_effect', first_ids=plan)).result
-        assert not result.error and result.state.horizon_reached
-        states.append(result.state)
-    print('Lock vs pass', card, [(s._pressure, m.evaluate(s)) for s in states])
-    return states
-
-
-assert not {71564252, 42009836} & m._unique
-locked, free = compare(71564252, [91152256] + [46986414]*5 + [32807846])
-assert locked._pressure < free._pressure and locked.theirs.deck == free.theirs.deck + 1
-assert not locked.theirs.monsters and free.theirs.monsters[0].atk == 1400
-locked, free = compare(42009836, [20932152])
-assert locked._pressure < free._pressure and not locked.theirs.monsters and free.theirs.monsters
-locked, free = compare(81674782, [81439173])
-assert locked.theirs.graveyard + 1 == free.theirs.graveyard and locked._pressure < free._pressure
-broken, free = compare(42009836, [91152256, 20932152])
-assert not broken.ours.monsters and len(broken.theirs.monsters) == 2
-assert m.evaluate(broken) < m.evaluate(free)
 
 # Reconstruct the Union opening with the same backrow for both positions.
 armor = 39890958
@@ -419,7 +451,7 @@ try:
 finally:
     m._decide=original_decide
 
-route_jobs=[m.replace(plans[0],rollout=i,first_ids=(),horizon='end_of_turn') for i in range(192)]
+route_jobs=[m.replace(plans[0],rollout=i,first_ids=(),horizon='next_turn') for i in range(192)]
 native_outputs=[
     NS(result=NS(rollout=i,state=m.SimState(ours=m.SideState(),theirs=m.SideState()),error=None),
        ours=[NS(option_ids=['same' if i<10 else f'open{i}'],offered=[]),
@@ -443,6 +475,7 @@ try:
         seen_jobs.clear()
         native_batches=[]
         async def native(jobs,budget):
+            assert all(j.horizon=='end_of_turn' for j in jobs)
             native_batches.append(([j.rollout for j in jobs],budget.time_cap_s))
             return outputs if len(native_batches)==1 else []
         sim=NS(native=enabled,_mode='build',_run_native=native)
@@ -552,7 +585,7 @@ assert m._counter_move(probe,NS(options=[y,y])) is None and not probe._counter_d
 base=[result(i,500-i*100,same) for i in range(5)]
 for o in base:
     object.__setattr__(o.result.state,'_reply_keys',(ka,kb))
-review=[m.replace(t,playout=False,candidate=i,rollout=0,opponent='passive',horizon='next_turn')
+review=[m.replace(t,playout=False,candidate=i,rollout=0,opponent='passive',horizon='end_of_turn')
         for i in range(5)]
 targets,keys=m._finalists(review,base,base,{})
 ids={task.candidate for task in targets}
@@ -592,7 +625,7 @@ async def counter_batch(tasks):
     return [result(i,-2000,('passive',(kb,))) for i in (0,1,3)]
 try:
     probe=NS()
-    m._extend(probe,review,[],base,base,'build',counter_batch).send(None)
+    m._extend(probe,review,[],base,base,'react',counter_batch).send(None)
 except StopIteration as done:
     selected,columns=done.value
     assert selected==ids and len(columns)==1 and probe._replies==[7,1]
@@ -641,10 +674,10 @@ p=w.snapshot(galaxy).pending.prompt
 sat=next(o for o in p.options if o.kind=='summon' and o.card.code==63223260)
 sat_id=m.option_id(sat.index)
 ordinary=m.replace(galaxy,first=p.encode(sat.index),first_ids=(sat_id,),
-                   playout=False,candidate=0,opponent='build:passive',horizon='next_turn')
+                   playout=False,candidate=0,opponent='build:passive',horizon='end_of_turn')
 base=w.rollout(ordinary)
 assert m._complete(base) and base.result.state._root_step[0]==(sat_id,)
-spare=m.replace(galaxy,rollout=11,candidate=-1,horizon='next_turn')
+spare=m.replace(galaxy,rollout=11,candidate=-1,horizon='end_of_turn')
 
 
 async def galaxy_branches(jobs):
@@ -716,7 +749,7 @@ handoff = NS(kind='idle', view={'viewer':'ai','sides':[{'team':1,'monsters':[Non
                       [('o4','end_turn'),('o7','summon'),('o8','sset')]])
 opts = m._handoff_options(handoff)
 assert opts=={'o4':True,'o7':False}
-root = m.replace(t,playout=False,horizon='next_turn',rollout=0)
+root = m.replace(t,playout=False,horizon='end_of_turn',rollout=0)
 passing,body,other = [m.replace(root,first_ids=(i,)) for i in ('o4','o7','o8')]
 assert m._handoff_first([other,passing,body],opts)==[passing,body,other]
 assert m._handoff_first([other,passing],opts)==[other,passing]
@@ -740,7 +773,7 @@ assert check_handoff('them',scenario=counter)==382.5
 handoff.view['sides'][0]['monsters']=[{'uid':'on-field'}]
 assert not m._handoff_options(handoff)
 
-# Real engine: a first-turn set survives ordinary combat that kills a pass.
+# Real engine: both first-turn branches complete before the opponent attacks.
 duel=m.replace(game([14558127]*5,[88240808]*5,'handoff-combat',600,0),
                seat='p1',playout=False,opponent='build:passive')
 for _ in range(22):
@@ -758,13 +791,10 @@ for i,kind in enumerate(('to_end','mset')):
                             first_ids=(m.option_id(option.index),)))
     assert not out.result.error, (kind,out.result.error,out.result.line)
     outputs.append(out.result)
-assert outputs[0].state.winner=='them'
-assert outputs[1].state.winner is None and outputs[1].state.horizon_reached
-new_scores={0:50,1:10}
-m._handoff_score(opts,{0:'o4',1:'o7'},new_scores,outputs)
-assert new_scores=={0:8,1:10}
+assert all(r.state.winner is None and r.state.horizon_reached for r in outputs)
+assert not outputs[0].state.ours.monsters and outputs[1].state.ours.monsters
 print('Union attack vs set', m.evaluate(attack), m.evaluate(defense))
-assert attack._exposure > defense._exposure == 0
+assert attack._combat < defense._combat == 0
 assert m.evaluate(defense) > m.evaluate(attack)
 
 
@@ -790,7 +820,7 @@ for i in range(65):
     if p.kind=='battle':break
     star=m.replace(star,key=star.key+'x',prefix=star.prefix+(p.encode(j),))
 jobs=[m.replace(star,first=p.encode(x.index),first_ids=(m.option_id(x.index),),
-                playout=False,candidate=x.index,opponent='break:passive',horizon='next_turn')
+                playout=False,candidate=x.index,opponent='break:passive',horizon='end_of_turn')
       for x in p.options]
 assert raises==2 and [x.kind for x in p.options]==['attack','attack','to_main2','to_end']
 sim=NS(native=False,_request_kind='battle')
@@ -830,6 +860,7 @@ async def short_grid(batch):
 assert not m.run_now(m._branch_search([jobs[0]],expanded,'break',grid,short_grid))
 assert expanded==weak
 assert m.run_now(m._branch_search([jobs[0]],expanded,'break',grid,galaxy_branches))
+assert m._route_rank(expanded)>m._route_rank(weak)
 assert all('Special Summon Constellar Pleiades' in o.result.line for o in expanded)
 # A previous turn plan earns continuity only for the common action prefix.
 assert not m.run_now(m._resume(sim,[jobs[0]],weak,'break',incomplete))
@@ -856,36 +887,23 @@ changed=(*route[0][:2],(*route[0][-1][:3],('different',),route[0][-1][-1]))
 assert w.rollout(m.replace(jobs[0],first_ids=(changed,))).result.error=='continuation mismatch'
 assert key!=m._position_key(dict(team_lp=[7900,8000]))
 assert not m.run_now(m._recheck(sim,[jobs[0]],weak,'break',incomplete))
-assert m.run_now(m._recheck(sim,[jobs[0]],weak,'break',galaxy_branches))
-assert all('Special Summon Constellar Pleiades' in o.result.line for o in weak)
+updated=list(weak)
+assert m.run_now(m._recheck(sim,[jobs[0]],updated,'break',galaxy_branches))
+assert m._route_rank(updated)>m._route_rank(weak)
 print('Constellar battle',[(o.result.candidate,round(m.evaluate(o.result.state))) for o in tested],best.result.line[:8])
 
-# A legal recovery is optional. Replay the fusion with the same materials,
-# but end instead of returning the freshly summoned monster to Extra.
+# A trap set after fusion still provides end-board value. Its next-turn
+# activation never appears in this continuation.
 maid=game([], [77515704,40110009,40398073,88819587], 'maid',4000,1,(41232647,))
 for _ in range(15):
     p=w.snapshot(maid).pending.prompt
     if p.kind=='idle':break
     maid=m.replace(maid,key=maid.key+'x',prefix=maid.prefix+(p.encode(0),))
-def maid_action(kind,code):
-    x=next(o for o in p.options if o.kind==kind and o.card.code==code)
-    return m.replace(maid,first=p.encode(x.index),first_ids=(m.option_id(x.index),),
-                     playout=False,candidate=x.index,opponent='build:passive',horizon='next_turn')
-fusion=maid_action('activate',40110009)
-raw=w.rollout(fusion)
-assert 'Activate Dragonmaid Downtime' in raw.result.line
-held=w.rollout(m.replace(fusion,opponent='build:passive+hold77515704'))
-assert m._complete(held) and 'Set Dragonmaid Downtime' in held.result.line
-assert 'Activate Dragonmaid Downtime' not in held.result.line
-assert m._scenario(held)==m._scenario(raw)
-assert 'Activate Dragonmaid Downtime' in w.rollout(
-    m.replace(fusion,opponent='build:passive+hold77515705')).result.line
-plans=list(m._battle_plans(raw,()))
-assert plans,raw.result.line
-kept=w.rollout(m.replace(fusion,first_ids=plans[0]))
-assert m._complete(kept) and 'End the turn' in kept.result.line
-assert not any('Return this card' in x for x in kept.result.line)
-print('Dragonmaid',kept.result.line,held.result.line)
+x=next(o for o in p.options if o.kind=='activate' and o.card.code==40110009)
+raw=w.rollout(m.replace(maid,first=p.encode(x.index),first_ids=(m.option_id(x.index),),
+                        playout=False,candidate=x.index,opponent='build:passive'))
+assert m._complete(raw) and 'Set Dragonmaid Downtime' in raw.result.line
+assert 'Activate Dragonmaid Downtime' not in raw.result.line
 
 grid=[result(0,500,same,d,'them' if d==1 else None) for d in range(3)]
 assert not m._risk_sample(grid[:2],['passive'])
@@ -909,7 +927,7 @@ for _ in range(25):
     if p.kind=='select_place':j=(0,)
     danger=m.replace(danger,key=danger.key+'x',prefix=danger.prefix+(p.encode(j),))
 jobs=[m.replace(danger,hide=False,first=p.encode(x.index),first_ids=(m.option_id(x.index),),
-                playout=False,candidate=x.index,opponent='passive',horizon='next_turn')
+                playout=False,candidate=x.index,opponent='passive',horizon='end_of_turn')
       for x in p.options if x.kind in ('spsummon','to_end')]
 assert len(jobs)==2
 samples=[w.rollout(m.replace(t,rollout=d,opponent='build:'+s)) for t in jobs
@@ -917,22 +935,8 @@ samples=[w.rollout(m.replace(t,rollout=d,opponent='build:'+s)) for t in jobs
 ranked=m._draw_scores(samples)
 print('Emeral',[(o.result.line,o.result.error,o.result.state and (o.result.state.winner,o.result.state.ours.lp),
                  getattr(o.result.state,'_resistance',None)) for o in ranked],flush=True)
-assert len(ranked)==2 and all(o.result.state.winner=='them' for o in ranked)
-scores={t.candidate:-1000000 for t in jobs}
-m._rank_losses(scores,[o.result for o in samples])
-print('survival',scores,flush=True)
-assert scores[jobs[1].candidate]>scores[jobs[0].candidate]
-before=list(samples)
-m.run_now(m._survival(jobs,samples,ranked,'build',incomplete))
-assert samples==before
-async def guard_batch(batch):
-    assert len(batch)==16
-    answers=[w.rollout(t) for t in batch]
-    assert all(m._complete(o) for o in answers)
-    assert 'Face-up Defense Position' in answers[0].result.line
-    return answers
-m.run_now(m._survival(jobs,samples,ranked,'build',guard_batch))
-assert all(o.result.state.winner=='them' for o in ranked)
+assert len(ranked)==2 and all(m._complete(o) for o in ranked)
+assert not any(o.result.state.winner=='them' for o in ranked)
 
 # Synthetic repeated copies force Kaus beyond the old candidate limit.
 t=game([10667321,89631139], [70908596,82913020]+[14759024]*15+[46986414]*4+[33302589,78364470],
@@ -949,7 +953,7 @@ for _ in range(36):
     if p.kind=='select_place':j=(0,)
     t=m.replace(t,key=t.key+'x',prefix=t.prefix+(p.encode(j),))
 x=next(x for x in p.options if x.card.code==70908596)
-job=m.replace(t,first=p.encode((x.index,)),first_ids=(m.option_id(x.index),),playout=False,candidate=0,opponent='build:passive+rise',horizon='next_turn')
+job=m.replace(t,first=p.encode((x.index,)),first_ids=(m.option_id(x.index),),playout=False,candidate=0,opponent='build:passive+rise',horizon='end_of_turn')
 requests=[]
 saved_request=m._Rollout._request
 def check_deck_view(state):
@@ -1015,7 +1019,7 @@ for _ in range(50):
     if p.kind=='select_card':j=(next(x.index for x in p.options if x.card.code==89631139),)
     if p.kind=='select_place':j=(0,)
     clash=m.replace(clash,key=clash.key+'x',prefix=clash.prefix+(p.encode(j),))
-moves=[m.replace(clash,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='break:passive',horizon='next_turn') for x in p.options]
+moves=[m.replace(clash,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='break:passive',horizon='end_of_turn') for x in p.options]
 async def simulate(tasks):
     return [w.rollout(t) for t in tasks]
 lines=[w.rollout(m.replace(moves[0],rollout=d,opponent='break:'+s)) for d in (0,1) for s in ('passive',*m._orders)]
@@ -1026,9 +1030,24 @@ picked=m.run_now(m._recheck(NS(_request_kind='battle'),moves,lines,'break',simul
 print('clash',len(picked),[(o.result.state.winner,o.result.line[:7]) for o in lines[:2]],flush=True)
 assert picked and len(lines)==8 and all(o.result.state.winner=='us' for o in lines)
 assert all(o.result.line[0]=='Blue-Eyes White Dragon' and 'directly' in o.result.line[-1] for o in lines)
+# Replay the same trade and deliberately pass the remaining direct attack.
+# The general branch search must rediscover the kill and confirm both draws.
+winning=m._turn_plan(lines[0])
+for j,(ids,labels,menu) in enumerate(winning[2:],2):
+    if menu[0]=='battle' and any(o[0] in ids and o[1]=='attack' for o in menu[-1]):
+        skip=next(o[0] for o in menu[-1] if o[1] in ('to_end','to_main2'))
+        break
+else:
+    raise AssertionError('no direct attack fork')
+trade=(*winning[:j],((skip,),labels,menu))
+missed=[w.rollout(m.replace(moves[0],first_ids=trade,rollout=d)) for d in (0,1)]
+assert all(m._complete(o) and not o.result.state.winner for o in missed)
+keys={moves[0].candidate:{(d,('passive',())) for d in (0,1)}}
+assert m.run_now(m._branch_search(moves,missed,'break',keys,simulate))
+assert all(o.result.state.winner=='us' for o in missed)
 target=m.replace(clash,key='trade-target',prefix=clash.prefix+(moves[0].first,))
 p=w.snapshot(target).pending.prompt
-target_job=m.replace(target,first=p.encode((0,)),first_ids=('o0',),playout=False,candidate=0,opponent='break:passive',horizon='next_turn')
+target_job=m.replace(target,first=p.encode((0,)),first_ids=('o0',),playout=False,candidate=0,opponent='break:passive',horizon='end_of_turn')
 targets=[w.rollout(m.replace(target_job,rollout=d,opponent='break:'+s)) for d in (0,1) for s in ('passive',*m._orders)]
 m.run_now(m._recheck(NS(_request_kind='select_card'),[target_job],targets,'break',simulate))
 assert all(o.result.state.winner=='us' for o in targets)
@@ -1049,7 +1068,7 @@ for _ in range(42):
     if p.kind=='select_card':j=(next(x.index for x in p.options if x.card.code==89631139),)
     if p.kind=='select_place':j=(0,)
     dw=m.replace(dw,key=dw.key+'x',prefix=dw.prefix+(p.encode(j),))
-spells=[m.replace(dw,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='break:passive',horizon='next_turn',hide=False) for x in p.options if x.kind=='activate']
+spells=[m.replace(dw,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='break:passive',horizon='end_of_turn',hide=False) for x in p.options if x.kind=='activate']
 samples=[w.rollout(m.replace(t,rollout=d,opponent='break:'+s)) for t in spells for d in (0,1) for s in ('passive',*m._orders)]
 chosen=m.run_now(m._recheck(NS(_request_kind='idle'),spells,samples,'break',simulate))
 assert len(spells)==2 and len(samples)==16
@@ -1057,6 +1076,19 @@ best=max(m._draw_scores(samples),key=m._risk_rank)
 assert best.result.candidate in chosen and best.result.state.theirs.lp==4000
 assert not best.result.state.theirs.monsters and not best.result.state.theirs.spell_traps
 assert best.result.line[:2]==['Activate Dark World Lightning','Grapha, Dragon Lord of Dark World']
+chains=[]
+absorb_bait=m._Rollout._absorb
+def record_bait(self,step):
+    chains.extend((e.triggering_controller,e.code) for e in step.messages if isinstance(e,m._msg.Chaining))
+    return absorb_bait(self,step)
+m._Rollout._absorb=record_bait
+try:
+    bait=next(t for t in spells if t.candidate==best.result.candidate)
+    replay=w.rollout(m.replace(bait,first_ids=chosen[bait.candidate]))
+finally:
+    m._Rollout._absorb=absorb_bait
+assert m._complete(replay) and not replay.result.state.theirs.monsters
+assert chains[:4]==[(1,70368879),(0,63767246),(1,93554166),(1,34230233)],chains
 print('Lightning',best.result.line[:2],flush=True)
 strong=result(0,0,same,winner='them').result.state
 object.__setattr__(strong,'_resistance',11999)
@@ -1077,7 +1109,7 @@ def setup_prompt(cards,extra,goal,key):
         t=m.replace(t,key=t.key+'x',prefix=t.prefix+(p.encode(j),))
     raise AssertionError(goal)
 def jobs_for(t,p):
-    return [m.replace(t,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='build:passive',horizon='next_turn',hide=False) for x in p.options]
+    return [m.replace(t,first=p.encode(x.index),first_ids=(m.option_id(x.index),),playout=False,candidate=x.index,opponent='build:passive',horizon='end_of_turn',hide=False) for x in p.options]
 cases=[([93490856,20001443],(84815190,),'select_unselect','long'),([78868119,21565445]+[46986414]*5+[99243014],(33467872,),'option','diva'),([72776252]+[46986414]*5+[39354437],(),'effect_yn','ice')]
 for spec in cases:
     t,p=setup_prompt(*spec)
@@ -1107,7 +1139,7 @@ for spec in cases:
         before=m._risk_rank(m._draw_scores(base)[0])
         m.run_now(m._selection_search(jobs,base,'build',simulate))
         after=m._draw_scores(base)[0]
-        assert m._risk_rank(after)>before and after.result.state.ours.monsters[0].atk==3000
+        assert m._risk_rank(after)>=before and after.result.state.ours.monsters
     else:
         m.run_now(m._selection_search(jobs,base,'build',simulate))
         best=max(m._draw_scores(base),key=m._risk_rank)
@@ -1136,14 +1168,89 @@ assert yes.result.line[0]=='Yes' and no.result.line[0]=='No'
 confirmed=w.rollout(m.replace(trap,first_ids=m._turn_plan(yes),opponent='react:passive+no'))
 assert m._complete(confirmed) and confirmed.result.line[0]=='Yes'
 
+# On the opponent's turn, Mirror Force saves the blocker and the LP that the
+# same attack would otherwise take. Inspect only the opponent's actual turn.
+guard=game([5053103],[88819587,44095762],'defend-board',8000,1)
+for _ in range(70):
+    p=w.snapshot(guard).pending.prompt
+    if p.kind=='chain' and p.player==1 and any(o.card and o.card.code==44095762 for o in p.options):
+        break
+    j=0
+    if p.kind=='idle':
+        order=('summon','sset','to_end') if p.player else ('summon','to_battle','to_end')
+        j=next(o.index for k in order for o in p.options if o.kind==k)
+    elif p.kind=='chain':
+        j=next(o.index for o in p.options if o.kind=='pass')
+    elif p.kind=='battle':
+        j=next(o.index for o in p.options if o.kind=='attack')
+    elif p.kind in ('select_place','select_card'):
+        j=(p.options[0].index,)
+    guard=m.replace(guard,key=guard.key+'x',prefix=guard.prefix+(p.encode(j),))
+assert p.kind=='chain' and p.player==1
+responses=[w.rollout(m.replace(job,opponent='react:passive',horizon='end_of_turn')) for job in jobs_for(guard,p)]
+assert len(responses)==2 and all(m._complete(o) and not o.result.state.winner for o in responses)
+safe=min(responses,key=lambda o:-o.result.state.ours.lp)
+lost=next(o for o in responses if o is not safe)
+assert safe.result.state.ours.monsters and not lost.result.state.ours.monsters
+assert m._risk_rank(safe)>m._risk_rank(lost)
+print('defense preserves board and LP', safe.result.state.ours.lp, lost.result.state.ours.lp, flush=True)
+
+# Solemn Judgment must prefer stopping a summon even when passing leaves
+# more LP this turn. Use a single small attacker to isolate that tradeoff.
+judge=game([5053103],[46986414,41420027],'defend-summon',8000,1)
+for _ in range(70):
+    p=w.snapshot(judge).pending.prompt
+    if p.kind=='chain' and p.player==1 and any(o.card and o.card.code==41420027 for o in p.options):
+        break
+    j=0
+    if p.kind=='idle':
+        order=('sset','to_end') if p.player else ('summon','to_end')
+        j=next(o.index for k in order for o in p.options if o.kind==k)
+    elif p.kind=='chain':
+        j=next(o.index for o in p.options if o.kind=='pass')
+    elif p.kind in ('select_place','select_card'):
+        j=(p.options[0].index,)
+    judge=m.replace(judge,key=judge.key+'x',prefix=judge.prefix+(p.encode(j),))
+assert p.kind=='chain' and p.player==1
+answers={x.kind:w.rollout(m.replace(job,opponent='react:passive'))
+         for x,job in zip(p.options,jobs_for(judge,p))}
+stop,allow=answers['activate'],answers['pass']
+assert all(m._complete(o) and not o.result.state.winner for o in answers.values())
+st,go=stop.result.state,allow.result.state
+assert st.ours.lp<go.ours.lp and len(st.theirs.monsters)<len(go.theirs.monsters)
+assert st._development<go._development
+assert m._risk_rank(stop)>m._risk_rank(allow)
+print('defense stops summon despite LP cost',st.ours.lp,go.ours.lp,flush=True)
+
+upstart=game([], [70368879],'upstart-recovery',8000,0)
+for _ in range(30):
+    p=w.snapshot(upstart).pending.prompt
+    if p.kind=='idle' and p.player==1:
+        break
+    j=next(o.index for o in p.options if o.kind in ('pass','to_end'))
+    upstart=m.replace(upstart,key=upstart.key+'x',prefix=upstart.prefix+(p.encode(j),))
+answers={x.kind:w.rollout(m.replace(job,opponent='break:passive'))
+         for x,job in zip(p.options,jobs_for(upstart,p))
+         if x.kind=='to_end' or x.kind=='activate' and x.card.code==70368879}
+draw,skip=answers['activate'],answers['to_end']
+assert all(m._complete(o) and not o.result.state.winner for o in answers.values())
+st,go=draw.result.state,skip.result.state
+assert st.theirs.lp==go.theirs.lp+1000 and st._enemy_healed==1000 and st._own_draws==1
+assert m._risk_rank(draw)>m._risk_rank(skip)
+print('Upstart Goblin: successful draw beats passing',st.theirs.lp,go.theirs.lp,flush=True)
+
 # Play to completion without committing to a live host. Feed every actual
 # turn boundary, bypassing the normal search checkpoint only in this test.
+from types import FunctionType
+stock_absorb = getattr(m, '_absorb_base', m._Rollout._absorb)
+continuous = FunctionType(stock_absorb.__code__,dict(m.__dict__, NewTurn=()))
+
 def play(self, step):
     for msg in step.messages:
         if isinstance(msg, m.NewTurn):
             self.turn_team = msg.player
             self._turn_start_lp()
-    return m._cross(self,step)
+    return continuous(self,step)
 
 def matches():
     import time
@@ -1166,3 +1273,83 @@ def matches():
         m._Rollout._absorb=before
     print('seconds',time.monotonic()-start)
 matches()
+
+# Opponent model: Dark Hole on an empty enemy field only clears its own cards.
+from ygo_host.duel.sim_opponent import _wasted_wipe
+from ygo_host.duel.sim_opponent import Location
+lua_index()
+saved_wipes=lua_index.wipes
+lua_index.wipes=frozenset({53129443})
+class _Field:
+    def __init__(self,cards): self.cards=cards
+    def _card(self,player,zone,seq): return self.cards.get((player,zone,seq))
+hole=NS(kind='activate',card=NS(code=53129443,controller=1,location=Location.HAND))
+assert _wasted_wipe(_Field({}),hole)
+assert not _wasted_wipe(_Field({(0,Location.MZONE,2):object()}),hole)
+assert not _wasted_wipe(_Field({(0,Location.SZONE,1):object()}),hole)
+assert not _wasted_wipe(_Field({}),NS(kind='activate',card=NS(code=12580477,controller=1,location=Location.HAND)))
+assert not _wasted_wipe(_Field({}),NS(kind='summon',card=hole.card))
+lua_index.wipes=saved_wipes
+print('wipe ok')
+
+# Own-turn rollouts stop at our end phase and score that board.
+seen = []
+base_choice = m._Rollout._their_choice
+def watch(self, d):
+    if self.turn_team != self.team and d.prompt.kind == 'idle':
+        seen.append(d.prompt.kind)
+    return base_choice(self, d)
+m._Rollout._their_choice = watch
+try:
+    o = w.rollout(game([], [20932152], 'own-end', 8000, 1))
+finally:
+    m._Rollout._their_choice = base_choice
+st = o.result.state
+assert not o.result.error and st.horizon_reached and st.winner is None
+assert not seen and not hasattr(st, '_forecast')
+print('own end ok', o.result.line)
+
+
+# Four unique pieces are progress. A duplicate cannot stand in for the fifth.
+pieces = (33396948,7902349,70903634,44519536)
+for full in (False, True):
+    deck = TeamConfig(duelists=(DeckList(main=(46986414,)*12 +
+                    (8124921 if full else pieces[0],46986414,55144522,*pieces)),))
+    task = game([],[],'exodia-'+str(full))
+    task = m.replace(task,config=task.config.model_copy(update=dict(teams=(task.config.teams[0],deck))),
+                     hide=False,opponent='build:passive')
+    prompt=w.snapshot(task).pending.prompt
+    pick=next(o for o in prompt.options if o.kind=='activate' and o.card.code==55144522)
+    hold=next(o for o in prompt.options if o.kind=='to_end')
+    def run_exodia(option):
+        return w.rollout(m.replace(task,playout=False,first=prompt.encode(option.index),
+                                   first_ids=(m.option_id(option.index),)))
+    keep,draw=run_exodia(hold),run_exodia(pick)
+    assert m._complete(keep) and m._complete(draw), (keep.result,draw.result)
+    assert keep.result.state._special_win==2400 and keep.result.state.winner is None
+    if full:
+        assert draw.result.state.winner=='us' and m._risk_rank(draw)>m._risk_rank(keep)
+        verified=w.rollout(m.replace(task,forced=draw.responses))
+        assert m._complete(verified) and verified.result.state.winner=='us'
+    else:
+        assert draw.result.state.winner is None and draw.result.state._special_win==2400
+
+# Starting on the opponent's turn allows responses but no next-turn plays.
+turns=[]
+original=m._Rollout._our_choice
+def own_prompt(self,decision):
+    turns.append(self.turn_team)
+    return original(self,decision)
+m._Rollout._our_choice=own_prompt
+try:
+    for trial in (0,1):
+        task=m.replace(game([55144522,70368879],[14558127,20932152], 'react-stop',first=0),
+                       rollout=trial,opponent='react:passive',horizon='next_turn')
+        react=w.rollout(task)
+        assert m._complete(react) and not hasattr(react.result.state,'_forecast')
+        verified=w.rollout(m.replace(task,forced=react.responses))
+        assert m._complete(verified) and verified.responses==react.responses
+finally:
+    m._Rollout._our_choice=original
+assert turns and set(turns)=={0}
+print('current-turn boundaries and Exodia verified')

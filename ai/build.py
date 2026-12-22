@@ -56,14 +56,17 @@ def lua_index():
         with open(os.path.join(sys._MEIPASS, 'lumens-plus-effects-v6.json.z'), 'rb') as f:
             db = json.loads(zlib.decompress(f.read()))
         threats = db.pop('_threats', {})
-        if not isinstance(threats,dict) or not db or any(len(r)!=17 for rows in db.values() for r in rows):
+        wipes = db.pop('_wipes', [])
+        if not isinstance(threats,dict) or not db or any(len(r) not in (17,18,19,20) for rows in db.values() for r in rows):
             raise ValueError
         lua_index.threats = threats
+        lua_index.wipes = frozenset(wipes)
         log.info('AI V6.4: Lua index %d cards',len(db))
         return db
     except (OSError, ValueError, TypeError, zlib.error, AttributeError, IndexError):
         log.warning('AI: no Lua index; effect priors disabled')
         lua_index.threats = {}
+        lua_index.wipes = frozenset()
         return {}
 
 def response_value(request,o,team):
@@ -80,22 +83,12 @@ def response_value(request,o,team):
     value=lua_index.threats.get(str(card.get('base_code') or card.get('code')),0)
     return value if type(value)==int and -240<=value<=180 else 0
 
-def confirm(states):
-    # Distinct opponent outcomes, not multiple scripts replaying the same board.
-    if len(states)<3 or len({(s._pressure,str(s.theirs)) for s in states if hasattr(s,'_pressure')})<2:
-        return
-    for winner,value in [('us',900),('them',-900)]:
-        if all(getattr(s,'_next',None)==winner for s in states):
-            for s in states:
-                object.__setattr__(s,'_tactics',s._tactics+value-s._forecast)
-                object.__setattr__(s,'_forecast',value)
-
 def lua_traits(code, zone, materials, hand, lp):
     rows = lua_index().get(str(code))
     if not rows:
         return
     active = [r for r in rows if (not zone or r[0]&zone) and r[4]<=materials
-              and r[5]<=hand and r[11]<=lp]
+              and r[5]<=hand and (not r[11] or r[11]<lp)]
     top = max(active,key=lambda r:r[1],default=[0]*12)
     armor = max(active,key=lambda r:r[2],default=top)
     return (top[1],armor[2],max((r[3] for r in active),default=0),top[4],top[5],top[6],
@@ -117,8 +110,28 @@ hide_lua.__code__ = hide_lua.__code__.replace(co_consts=tuple(
 patch('ygo_host.duel.sim_opponent','''
 _PUBLIC |= Location.HAND
 _idle_base = PublicOpponent._idle
+def _empty_field(self,player):
+    for zone,count in ((Location.MZONE,7),(Location.SZONE,6)):
+        for seq in range(count):
+            try:
+                if self._card(player,zone,seq):
+                    return False
+            except (IndexError,KeyError,AttributeError):
+                break
+    return True
+def _wasted_wipe(self,o):
+    # Dark Hole on an empty enemy field only clears the caster's own cards.
+    if o.kind != "activate" or not o.card or o.card.location not in (Location.HAND,Location.SZONE):
+        return False
+    from ygo_ai.search.simulator import lua_index
+    lua_index()
+    return o.card.code in lua_index.wipes and _empty_field(self,1-o.card.controller)
 def _idle_hand(self,p,default):
     pick = _idle_base(self,p,default)
+    if any(o.index == pick and _wasted_wipe(self,o) for o in p.options):
+        rest = [o for o in p.options if o.index != pick and not _wasted_wipe(self,o)]
+        pick = next((o.index for kind in ("activate","summon","spsummon","to_battle","to_end")
+                     for o in rest if o.kind == kind), pick)
     if any(o.index == pick and o.kind in ("to_end","to_battle") for o in p.options):
         for o in p.options:
             if o.kind in ("summon","spsummon") and o.card and o.card.location == Location.HAND and self._fresh(o):

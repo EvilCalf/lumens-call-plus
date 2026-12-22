@@ -316,6 +316,17 @@ class Match(m._Rollout):
             self.action = dict(label='replay',source='prefix',scores=[],batches=[],ms=0)
             return super()._pick(request)
         branch = config.get('branch')
+        if branch and branch.get('route') and self.team==branch['team']:
+            n=getattr(self,'reference_moves',0)
+            if n<len(branch['route']):
+                move=branch['route'][n]
+                labels=[o.label for o in request.options]
+                if labels!=move['options'] or request.kind!=move.get('kind',request.kind):
+                    raise ValueError(f'reference route menu changed at move {n+1}')
+                option=request.options[move['index']]
+                self.reference_moves=n+1
+                self.action=dict(label=option.label,source='forced',options=labels,scores=[],batches=[],ms=0)
+                return [option.id],None
         if branch and len(self.responses) == config['replay']:
             labels = [o.label for o in request.options]
             if labels != branch['options'] or self.team != branch['team']:
@@ -421,7 +432,7 @@ teams = tuple(TeamConfig(duelists=(DeckList(main=tuple(d['main']),extra=tuple(d[
 duel = m.DuelConfig(teams=teams, seed=config['seed'], first_team=0, shuffle_decks=True)
 setup = m.SeatSetup(dict(p1='A',ai='B'),(lp,lp),lp,solo='p1')
 task = m.RolloutTask('watch',duel,setup,config['seat'],(),b'',m.RolloutPolicy(),0,
-                     playout=True,hide=False,max_decisions=800)
+                     playout=True,hide=False,max_decisions=config.get('max_decisions',800))
 if pool_probe:
     exec(open('pool_probe.py','rb').read())
     raise SystemExit(0)

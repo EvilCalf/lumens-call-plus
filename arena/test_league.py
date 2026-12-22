@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 
-from arena.league import encode, plan, report, schedule
+from arena.league import encode, mirror_schedule, plan, report, schedule
 
 
 class LeagueTest(unittest.TestCase):
@@ -39,6 +39,26 @@ class LeagueTest(unittest.TestCase):
             self.assertEqual(result['latency']['candidate']['p95_ms'],2)
             with self.assertRaisesRegex(ValueError,'inputs changed'):
                 plan(db, {'version':2}, games)
+
+    def test_sampled_mirrors_swap_ais_on_same_deal(self):
+        ids = list(map(str, range(25)))
+        games = list(mirror_schedule(ids, 10, 42))
+        self.assertEqual(games, list(mirror_schedule(reversed(ids), 10, 42)))
+        self.assertEqual(len(games), 20)
+        self.assertEqual(len({g['decks'][0] for g in games}), 10)
+        for a,b in zip(games[::2],games[1::2]):
+            self.assertEqual(a['decks'], (a['decks'][0],)*2)
+            self.assertEqual((a['decks'],a['seed']), (b['decks'],b['seed']))
+            self.assertEqual((a['seat'],b['seat']), (0,1))
+        with sqlite3.connect(':memory:') as db:
+            plan(db, {'mirrors':10}, games)
+            for g in games[:2]:
+                db.execute('UPDATE games SET result=? WHERE id=?',
+                           (encode(dict(status='finished',winner=0,ms=[[],[]])),g['id']))
+            row=report(db)
+            self.assertEqual(row['complete_blocks'],1)
+            self.assertEqual(row['paired_score'],.5)
+            self.assertEqual(row['first_second'],[1,0])
 
 
 if __name__ == '__main__':
