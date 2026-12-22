@@ -12,6 +12,7 @@ from threading import Event, Timer
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from arena.engine import Duel, INTERNAL, prepare
 from arena.league import digest, encode
+from arena.replay import verify
 from lumens_zh import ai, lua_traits
 from lumens_zh.paths import Game
 
@@ -85,14 +86,8 @@ def flags(frames):
     return notes
 
 
-def run(db, output, count, risks, seed, timeout):
-    with sqlite3.connect(db.resolve().as_uri()+'?mode=ro',uri=True) as conn:
-        manifest = json.loads(conn.execute('SELECT data FROM manifest').fetchone()[0])
-        rows = [(json.loads(s),json.loads(r)) for s,r in conn.execute(
-            'SELECT spec,result FROM games WHERE result IS NOT NULL ORDER BY id')]
-    chosen = sample(rows,count,risks,seed)
-    if not chosen:
-        raise ValueError('no eligible completed league rows')
+def environment(manifest, folder):
+    """Rebuild the league's images in folder; returns decks and the baseline version name."""
     game = Game()
     decks = {d['id']:{k:d[k] for k in ('main','extra')} for d in json.loads(
         (game.tree/'content/game/enemy_decks.json').read_text(encoding='utf-8-sig'))}
@@ -103,22 +98,33 @@ def run(db, output, count, risks, seed, timeout):
             any(digest((Path(__file__).parent/n).read_bytes())!=manifest['harness'][n]
                 for n in ('engine.py','seat.py'))):
         raise ValueError('league cards, runtime, core or replay harness has changed')
+    prepare(folder)
+    if ai.PLUS!=manifest['candidate'] or digest((folder/lua_traits.NAME).read_bytes())!=manifest['index']:
+        raise ValueError('league candidate or Lua index has changed')
+    rev = manifest['revision']
+    if rev=='original':
+        if ai.fingerprint((folder/'original.bin').read_bytes())!=manifest['baseline']:
+            raise ValueError('league baseline has changed')
+        return decks,'original'
+    sources = {n:subprocess.check_output(['git','show',f'{rev}:ai/{n}'],cwd=ai.ROOT)
+               for n in ('build.py','hybrid.py','strategy.py')}
+    image = ai.build((folder/'original.bin').read_bytes(),sources=sources,expected=manifest['baseline'])
+    (folder/'baseline.bin').write_bytes(image)
+    return decks,'baseline'
+
+
+def run(db, output, count, risks, seed, timeout):
+    with sqlite3.connect(db.resolve().as_uri()+'?mode=ro',uri=True) as conn:
+        manifest = json.loads(conn.execute('SELECT data FROM manifest').fetchone()[0])
+        rows = [(json.loads(s),json.loads(r)) for s,r in conn.execute(
+            'SELECT spec,result FROM games WHERE result IS NOT NULL ORDER BY id')]
+    chosen = sample(rows,count,risks,seed)
+    if not chosen:
+        raise ValueError('no eligible completed league rows')
     output.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='lumens-audit-') as tmp:
         folder = Path(tmp)
-        prepare(folder)
-        if ai.PLUS!=manifest['candidate'] or digest((folder/lua_traits.NAME).read_bytes())!=manifest['index']:
-            raise ValueError('league candidate or Lua index has changed')
-        rev = manifest['revision']
-        old = 'original'
-        if rev!='original':
-            old = 'baseline'
-            sources = {n:subprocess.check_output(['git','show',f'{rev}:ai/{n}'],cwd=ai.ROOT)
-                       for n in ('build.py','hybrid.py','strategy.py')}
-            image = ai.build((folder/'original.bin').read_bytes(),sources=sources,expected=manifest['baseline'])
-            (folder/'baseline.bin').write_bytes(image)
-        elif ai.fingerprint((folder/'original.bin').read_bytes())!=manifest['baseline']:
-            raise ValueError('league baseline has changed')
+        decks,old = environment(manifest,folder)
         for g,original,stratum in chosen:
             path = output/(g['id']+'.json')
             duel, expired = Duel(folder),Event()
@@ -140,14 +146,17 @@ def run(db, output, count, risks, seed, timeout):
             finally:
                 timer.cancel()
             notes = flags(frames)
+            record = dict(spec=g,stratum=stratum,seed=seed,manifest=manifest,
+                          league_status=original['status'],league_winner=original['winner'],
+                          replay=result,timeout=expired.is_set(),error=error,
+                          flags=notes,responses=responses,frames=frames)
+            mismatch = verify(folder,decks,old,record,timeout=timeout)
+            record.update(exact_replay=mismatch is None,divergence=mismatch)
             with path.open('x',encoding='utf-8') as out:
-                json.dump(dict(spec=g,stratum=stratum,seed=seed,manifest=manifest,
-                               league_status=original['status'],league_winner=original['winner'],
-                               replay=result,timeout=expired.is_set(),error=error,
-                               exact_replay=False,flags=notes,responses=responses,frames=frames),
-                          out,ensure_ascii=False,separators=(',',':'))
+                json.dump(record,out,ensure_ascii=False,separators=(',',':'))
             print(g['id'],stratum,len(frames),'frames',len(notes),'flags',
-                  'timeout' if expired.is_set() else result or error,flush=True)
+                  'timeout' if expired.is_set() else result or error,
+                  'exact' if mismatch is None else f'diverged {mismatch}',flush=True)
 
 
 if __name__=='__main__':

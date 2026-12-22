@@ -103,7 +103,8 @@ class Duel:
 
     def play(self, decks, versions, seed, lp, speed, frame, *, prefix=(), fixed_work=False,
              record=None, metrics_only=False, log_tag='seat', profile=False, probe=None,
-             production=False):
+             production=False, replay=False, stop_after=None):
+        """replay skips search on prefix steps; stop_after ends the duel after that step."""
         if production and (speed is not None or fixed_work or profile or probe):
             raise ValueError('游戏内搜索配置不能使用调试预算')
         game = Game()
@@ -150,6 +151,7 @@ class Duel:
             try:
                 seats = [launch(versions[i],str(i),seat=seat,fixed_work=fixed_work,
                                 metrics_only=metrics_only,profile=profile,compare=bool(prefix),
+                                replay=len(prefix) if replay else 0,
                                 decks=decks,seed=seed,lp=lp,speed=speed)
                          for i,seat in enumerate(('p1','ai'))]
                 while not self.cancelled.is_set():
@@ -174,6 +176,8 @@ class Duel:
                         if fixed_work or prefix or record is not None:
                             answer['frame'].update(step=answer['step'], choice=answer['choice'])
                         frame(answer['frame'])
+                    if stop_after is not None and answer['step']>=stop_after:
+                        return dict(winner=None,stopped=answer['step'])
             finally:
                 try:
                     if job and finished:

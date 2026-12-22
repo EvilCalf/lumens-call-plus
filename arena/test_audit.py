@@ -1,6 +1,8 @@
 import unittest
 
 from arena.audit import flags, sample
+from arena.replay import divergence
+
 
 
 class AuditTest(unittest.TestCase):
@@ -41,3 +43,19 @@ class AuditTest(unittest.TestCase):
         self.assertFalse(flags([frame,after]))
         after['scores']=[['Special Summon C',2],['Activate D',1]]
         self.assertEqual(flags([frame,after])[0]['tags'],['ended_with_summon','unused_new_card'])
+
+    def test_replay_reports_first_board_difference(self):
+        side=dict(lp=8000,deck=30,hand=[[1,'A']],monsters=[],grave=[])
+        board=dict(team=0,turn=1,phase='main1',active=0,chain=[],sides=[side,dict(side)])
+        recorded=[dict(board,step=0,label='Summon A',ms=900,scores=[['Summon A',3]]),
+                  dict(board,step=2,label='End the turn',sides=[dict(side,hand=[]),side]),
+                  dict(board,team=-1,label='end')]
+        replayed=[dict(f,label='replay',ms=0,scores=[]) for f in recorded[:2]]
+        self.assertIsNone(divergence(recorded,replayed,2))
+        replayed[1]['sides']=[dict(side,hand=[],grave=[[1,'A']]),side]
+        self.assertEqual(divergence(recorded,replayed,2)['field'],'sides[0].grave')
+        self.assertIsNone(divergence(recorded,replayed,1))
+        self.assertEqual(divergence(recorded,replayed[:1],2),
+                         dict(step=2,field='missing',label='End the turn'))
+        self.assertEqual(divergence(recorded,[dict(replayed[0],phase='battle')],2)['field'],'phase')
+

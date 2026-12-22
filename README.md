@@ -84,9 +84,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ai/test.ps1
 .\python\python.exe -B -X utf8 arena/league.py _work/league/check.sqlite --baseline c759a50 --speed normal --workers 1 --limit 4
 .\python\python.exe -B -X utf8 arena/league.py _work/league/check.sqlite --report
 .\python\python.exe -B -X utf8 arena/audit.py _work/league/check.sqlite _work/league/audit --random 2 --risk 1
+.\python\python.exe -B -X utf8 arena/replay.py _work/league/audit/000-000-00.json --step 40
 ```
 
-命令行基准的 `--speed` 是开发测试参数，不用于网页观战。`--workers` 只控制联赛同时运行的局数，每局候选仍串行。相同代码、资源和配置可续跑；变更后另开数据库，旧库仍可用 `--report` 只读查看。抽查用匹配配置重打随机和高风险样本，导出操作、决策来源与评分供复核，不改原赛果，也不保证复现限时对局的走法。
+命令行基准的 `--speed` 是开发测试参数，不用于网页观战。`--workers` 只控制联赛同时运行的局数，每局候选仍串行。相同代码、资源和配置可续跑；变更后另开数据库，旧库仍可用 `--report` 只读查看。抽查用匹配配置重打随机和高风险样本，导出操作、决策来源、合法选项与评分供复核，不改原赛果，也不保证复现限时对局的走法。
+
+抽查导出后会按记录的回应重走一遍，前缀内的步骤不搜索，逐步核对决策前的回合、阶段、连锁和双方各区域。全部一致时 `exact_replay` 为 `true`；否则 `divergence` 记下第一个不一致的步骤和区域（例如 `sides[0].hand`），之后不再比较。`replay.py` 可单独回放一份抽查文件，`--step` 只走到指定步骤，`--tamper 12=[0]` 先替换第 12 步的回应，用于确认错误局面会被拒绝。不一致时退出码为 1。抽查和回放都要求卡组、核心、卡库、AI 和对战脚本与联赛数据库一致；修改 `engine.py` 或 `seat.py` 后需要重跑联赛。
 
 ## 工作原理
 

@@ -272,6 +272,10 @@ class Match(m._Rollout):
     def _pick(self, request):
         global profile
         sim.observe(request.request_id, tuple(self.responses), m.response_encoder(self.builder, self.built, None))
+        if len(self.responses) < config.get('replay',0):
+            # The recorded response overrides this cheap rollout pick in _our_choice.
+            self.action = dict(label='replay',source='prefix',scores=[],batches=[],ms=0)
+            return super()._pick(request)
         agent.scores = []
         agent.traces = []
         agent.line_adopted = False
@@ -314,6 +318,7 @@ class Match(m._Rollout):
         self.action = dict(label=label(answer.option_ids) or str(answer.value or request.kind),
                            forks=getattr(sim,'_forks',0), replies=getattr(sim,'_replies',[]),
                            source=source,traces=agent.traces,
+                           options=[o.label for o in request.options],
                            batches=sim.batches,
                            scores=[[label(ids), score] for ids,score in agent.scores],
                            ms=round((time.monotonic()-before)*1000))
