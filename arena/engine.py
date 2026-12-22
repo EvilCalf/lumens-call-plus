@@ -174,7 +174,8 @@ class Duel:
                         send(seats[1-waiting][0],choice)
                     if answer['frame']:
                         if fixed_work or prefix or record is not None:
-                            answer['frame'].update(step=answer['step'], choice=answer['choice'])
+                            answer['frame'].update(step=answer['step'], choice=answer['choice'],
+                                                   kind=answer['kind'])
                         frame(answer['frame'])
                     if stop_after is not None and answer['step']>=stop_after:
                         return dict(winner=None,stopped=answer['step'])

@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen, Request
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from arena.replay import verify
 from arena.server import serve
 
 
@@ -106,7 +107,11 @@ def check(server,quant=False,stop_early=False,require_native=False):
     assert all(len(f['sides'])==2 for f in frames)
     assert any(f.get('source') and f.get('traces') for f in frames if f['team']==0)
     assert any(any(s['monsters']) for f in frames for s in f['sides'])
-    print(game)
+    with urlopen(Request(base+'export?game=0'),timeout=10) as response:
+        record = json.load(response)
+    mismatch = verify(server.arena.folder,{},None,record)
+    assert mismatch is None, mismatch
+    print(game,'exported replay exact')
 
 
 if __name__=='__main__':

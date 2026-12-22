@@ -305,8 +305,17 @@ class Match(m._Rollout):
         source = ('new_line' if agent.line_adopted else
                   'cached_line' if sim.planned_ids and list(sim.planned_ids)==list(answer.option_ids) else
                   'scored' if agent.scores else 'fallback')
+        # Which limit ended the search, if any; the decision deadline wins over the job cap.
+        limit = ('deadline' if time.monotonic() >= sim._deadline-.5 else
+                 'budget' if config.get('fixed_work') and sim.work_left <= 0 else None)
+        reason = None
+        if source == 'fallback':
+            reason = ('single_option' if len(request.options) <= 1 else
+                      'not_searched' if not sim.batches else
+                      'no_result' if not any(done for _,done in sim.batches) else
+                      limit or 'no_score')
         if config.get('metrics_only'):
-            self.action = dict(source=source, batches=sim.batches,
+            self.action = dict(source=source, limit=limit, reason=reason, batches=sim.batches,
                                ms=round((time.monotonic()-before)*1000))
             if measurement is not None:
                 self.action['profile'] = measurement
@@ -317,7 +326,7 @@ class Match(m._Rollout):
             return ' + '.join(names.get(i,i) for i in ids)
         self.action = dict(label=label(answer.option_ids) or str(answer.value or request.kind),
                            forks=getattr(sim,'_forks',0), replies=getattr(sim,'_replies',[]),
-                           source=source,traces=agent.traces,
+                           source=source,limit=limit,reason=reason,traces=agent.traces,
                            options=[o.label for o in request.options],
                            batches=sim.batches,
                            scores=[[label(ids), score] for ids,score in agent.scores],

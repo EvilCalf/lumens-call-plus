@@ -79,11 +79,27 @@ def flags(frames):
             tags.append('own_field_emptied_extra_return')
         if f['ms']>30000:
             tags.append('decision_over_30s')
+        if f.get('reason') in ('no_result','no_score','deadline'):
+            tags.append('fallback_'+f['reason'])
         if tags:
             notes.append(dict(frame=i,step=f.get('step'),tags=tags,team=seat,
                               turn=f['turn'],source=f.get('source'),label=label,
                               alternatives=alternatives[:8]))
     return notes
+
+
+def local_manifest(folder, lp):
+    """What environment() checks, for a game played outside the league with images prepared in folder."""
+    game = Game()
+    decks = {d['id']:{k:d[k] for k in ('main','extra')} for d in json.loads(
+        (game.tree/'content/game/enemy_decks.json').read_text(encoding='utf-8-sig'))}
+    return dict(decks=digest(encode(decks).encode()), runtime=game.runtime.name,
+                core=digest((INTERNAL/'ygo_res/vendor/build/ocgcore.dll').read_bytes()),
+                card_db={p.name:digest(p.read_bytes()) for p in sorted(game.card_db_dir.glob('*.cdb'))},
+                harness={n:digest((Path(__file__).parent/n).read_bytes()) for n in ('engine.py','seat.py')},
+                candidate=ai.PLUS, index=digest((folder/lua_traits.NAME).read_bytes()),
+                baseline=ai.fingerprint((folder/'original.bin').read_bytes()), revision='original',
+                lp=lp, speed=None, max_jobs=0)
 
 
 def environment(manifest, folder):

@@ -225,6 +225,7 @@ function refresh(){
   select.value=game
   $('start').disabled=!teams.length||running
   $('stop').disabled=!running
+  $('export').disabled=!games[game]
 }
 async function poll(){
   if(busy)return
@@ -265,6 +266,7 @@ $('start').onclick=async()=>{
   }catch(e){$('error').textContent=e.message;$('start').disabled=false}
 }
 $('stop').onclick=()=>api('stop',{}).catch(e=>$('status').textContent=e.message)
+$('export').onclick=()=>{location.href='export?game='+game}
 $('settings').onclick=()=>review(!$('config').hidden)
 $('games').onchange=()=>{generation++;game=+$('games').value;frames=[];jump(0,true);poll()}
 $('seek').oninput=()=>jump(+$('seek').value)

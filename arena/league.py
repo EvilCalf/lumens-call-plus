@@ -87,7 +87,7 @@ def report(db):
     rows = [(json.loads(s),json.loads(r) if r else None)
             for s,r in db.execute('SELECT spec,result FROM games ORDER BY id')]
     points, by_block, by_deck, by_seat = [], {}, {}, [[],[]]
-    statuses, stats = {}, [[],[]]
+    statuses, stats, limits = {}, [[],[]], [{},{}]
     for g,r in rows:
         status = r['status'] if r else 'pending'
         statuses[status] = statuses.get(status,0)+1
@@ -101,6 +101,8 @@ def report(db):
         by_seat[seat].append(score)
         for index in range(2):
             stats[index].extend(r['ms'][seat if index==0 else 1-seat])
+            for k,n in r.get('limits',[{},{}])[seat if index==0 else 1-seat].items():
+                limits[index][k] = limits[index].get(k,0)+n
     blocks = [sum(v)/4 for v in by_block.values() if len(v)==4]
     def mean(v):
         return round(sum(v)/len(v),4) if v else None
@@ -120,7 +122,8 @@ def report(db):
                 paired_score=mean(blocks), complete_blocks=len(blocks), block_bootstrap_ci95=ci,
                 first_second=[mean(v) for v in by_seat], covered_decks=len(by_deck),
                 deck_scores={k:[len(v),mean(v)] for k,v in sorted(by_deck.items())},
-                latency=dict(candidate=latency(stats[0]),baseline=latency(stats[1])))
+                latency=dict(candidate=latency(stats[0]),baseline=latency(stats[1])),
+                limits=dict(candidate=dict(sorted(limits[0].items())),baseline=dict(sorted(limits[1].items()))))
 
 
 def run(args, db):
@@ -176,7 +179,7 @@ def run(args, db):
                 duel.stop()
             timer = threading.Timer(args.timeout,expire)
             t = time.monotonic()
-            ms, sources, jobs, turn = [[],[]],[{},{}],[0,0],0
+            ms, sources, limits, jobs, turn = [[],[]],[{},{}],[{},{}],[0,0],0
             def frame(f):
                 nonlocal turn
                 seat = f['team']
@@ -186,6 +189,9 @@ def run(args, db):
                 ms[seat].append(f['ms'])
                 source = f['source']
                 sources[seat][source] = sources[seat].get(source,0)+1
+                for key in (f.get('limit'),f.get('reason') and 'fallback:'+f['reason']):
+                    if key:
+                        limits[seat][key] = limits[seat].get(key,0)+1
                 jobs[seat] += sum(done for _,done in f['batches'])
             versions = ['baseline' if rev!='original' else 'original']*2
             versions[g['seat']] = 'plus'
@@ -206,7 +212,7 @@ def run(args, db):
             status = ('timeout' if timeout.is_set() else 'error' if not result else
                       'limit' if result['winner']==3 else 'finished')
             return dict(status=status,winner=result['winner'] if result else None, reason=reason,
-                        turn=turn, ms=ms, sources=sources, jobs=jobs, seconds=round(time.monotonic()-t,2))
+                        turn=turn, ms=ms, sources=sources, limits=limits, jobs=jobs, seconds=round(time.monotonic()-t,2))
 
         pool = ThreadPoolExecutor(max_workers=args.workers)
         queue = iter(pending)

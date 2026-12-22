@@ -51,8 +51,11 @@ def verify(folder, decks, old, record, until=None, timeout=300):
     if not 0<=until<len(responses):
         raise ValueError('step outside recorded responses')
     g, manifest = record['spec'],record['manifest']
-    versions = [old,old]
-    versions[g['seat']] = 'plus'
+    # Spectator records name both seats and may carry YDK decks inline.
+    versions = g.get('versions')
+    if versions is None:
+        versions = [old,old]
+        versions[g['seat']] = 'plus'
     frames, error = [],None
     duel, expired = Duel(folder),Event()
     def expire():
@@ -61,7 +64,9 @@ def verify(folder, decks, old, record, until=None, timeout=300):
     timer = Timer(timeout,expire)
     timer.start()
     try:
-        duel.play([decks[d] for d in g['decks']],versions,g['seed'],manifest['lp'],manifest['speed'],
+        # Prefix steps never search, so a spectator record's game-default budget maps to any debug speed.
+        duel.play([d if isinstance(d,dict) else decks[d] for d in g['decks']],versions,g['seed'],
+                  manifest['lp'],manifest['speed'] or 'fast',
                   frames.append,prefix=[c for _,c in responses[:until+1]],fixed_work=manifest['max_jobs'],
                   replay=True,stop_after=until,log_tag='replay')
     except (RuntimeError,ValueError,OSError) as exc:

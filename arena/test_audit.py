@@ -13,6 +13,13 @@ class AuditTest(unittest.TestCase):
             self.assertEqual(flags([dict(frame,ms=ms)]),[])
         self.assertEqual(flags([dict(frame,ms=30001)])[0]['tags'],['decision_over_30s'])
 
+    def test_fallback_flag_skips_expected_shortcuts(self):
+        frame = dict(team=0,turn=1,active=0,phase='main1',label='Activate Test',ms=0,
+                     sides=[{},{}],scores=[],source='fallback')
+        for reason in ('single_option','not_searched',None):
+            self.assertEqual(flags([dict(frame,reason=reason)]),[])
+        self.assertEqual(flags([dict(frame,reason='no_result')])[0]['tags'],['fallback_no_result'])
+
     def test_sample_is_stable_and_prioritizes_errors(self):
         rows = [(dict(id=str(i)),dict(status='error' if i==4 else 'finished',ms=[[i],[]]))
                 for i in range(5)]

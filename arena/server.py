@@ -22,7 +22,7 @@ if __name__ == '__main__':
 
 from arena.engine import Duel, prepare, prepare_workers
 from arena.art import ArtCache
-from arena.audit import flags
+from arena.audit import flags, local_manifest
 from lumens_zh import ai
 from lumens_zh.paths import Game, DATA_DIR, ROOT
 
@@ -37,6 +37,7 @@ class Arena:
         self.running = False
         self.message = '选择两套卡组，开始对战'
         self.games = []
+        self.records = []
         self.duel = None
         self.cancel = False
         self.id = 0
@@ -88,6 +89,7 @@ class Arena:
             if self.running:
                 raise ValueError('已有对局运行中')
             self.games = []
+            self.records = []
             self.match = dict(lp=lp,teams=[
                 [self.names.get(self.decks[x]['name'],self.decks[x]['name']) if isinstance(x,str) else 'YDK 自选卡组',
                  f'{ai.LABEL} 强化 AI' if v=='plus' else '原版 CPU'] for x,v in zip(body['decks'],versions)])
@@ -104,9 +106,14 @@ class Arena:
                 prepare(self.folder)
                 prepare_workers(self.folder)
                 (self.folder/'ready').touch()
+            manifest = local_manifest(self.folder,lp)
             for i in range(n):
                 flip = i%2
                 frames = []
+                order = slice(None,None,-1 if flip else 1)
+                # Seat-ordered copy for replay.py; the viewer always shows deck 1 on the left.
+                record = dict(spec=dict(decks=decks[order],versions=versions[order],seed=seed+i),
+                              manifest=manifest,responses=[],frames=[])
                 with self.lock:
                     if self.cancel:
                         break
@@ -114,18 +121,21 @@ class Arena:
                     self.duel = Duel(self.folder)
                     game = dict(seed=seed+i,first=flip,frames=frames)
                     self.games.append(game)
+                    self.records.append(record)
                 def publish(frame):
+                    view = frame
                     if flip:
-                        frame['sides'].reverse()
-                        frame['active'] ^= 1
-                        if frame['team']>=0:
-                            frame['team'] ^= 1
+                        view = dict(frame,sides=frame['sides'][::-1],active=frame['active']^1,
+                                    team=frame['team']^1 if frame['team']>=0 else frame['team'])
                     with self.lock:
-                        frames.append(frame)
+                        record['frames'].append(frame)
+                        frames.append(view)
                         game['flags']=flags(frames)
-                order = slice(None,None,-1 if flip else 1)
+                def respond(step, choice):
+                    with self.lock:
+                        record['responses'].append([step,choice])
                 result = self.duel.play(decks[order],versions[order],seed+i,lp,None,publish,
-                                        production=True)
+                                        production=True,record=respond)
                 if result:
                     if flip:
                         if result['winner']<2:
@@ -168,11 +178,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
 
-    def reply(self, data, mime='application/json', status=200):
+    def reply(self, data, mime='application/json', status=200, disposition=None):
         if not isinstance(data,bytes):
             data = json.dumps(data,ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header('Content-Type',mime)
+        if disposition:
+            self.send_header('Content-Disposition',disposition)
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','private, max-age=3600' if mime=='image/jpeg' else 'no-store')
         self.send_header('Referrer-Policy','no-referrer')
@@ -202,6 +214,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(a.poll(int(q['game'][0]),max(0,int(q['from'][0]))))
             except (ValueError,KeyError):
                 return self.reply({},status=400)
+        if path=='export':
+            try:
+                index = int(q['game'][0])
+                with a.lock:
+                    record = a.records[index] if 0<=index<len(a.records) else None
+                    data = record and json.dumps(record,ensure_ascii=False,separators=(',',':')).encode()
+            except (ValueError,KeyError):
+                return self.reply({},status=400)
+            if data:
+                return self.reply(data,'application/json; charset=utf-8',
+                                  disposition=f'attachment; filename="arena-{a.id}-{index+1}.json"')
         if path.startswith('art/') and path[4:].isdigit() and len(path)<16:
             file = a.art.path(int(path[4:]))
             if file and file.exists():
