@@ -9,8 +9,41 @@ from urllib.error import HTTPError
 from urllib.request import urlopen, Request
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from arena.decks import catalog
+from arena.engine import Duel, prepare, prepare_workers
 from arena.replay import verify
 from arena.server import serve
+from lumens_zh.paths import Game
+
+
+def check_scripts(folder):
+    decks = catalog(Game())
+    prepare(folder)
+    prepare_workers(folder)
+    for pair in (('dark_world','labrynth'), ('ojama','final_countdown')):
+        duel = Duel(folder)
+        found, searched = {}, set()
+        def frame(f):
+            if f['team']>=0:
+                bot = f['ai']
+                own = pair[f['team']]
+                tier = 'boss' if bot['version']=='plus' else decks[own]['tier']
+                assert (bot['deck'],bot['profile'],bot['tier'],bot['script']) == (
+                    own,own,tier,'ygo_ai.bots.decks.'+own), bot
+                found[f['team']] = bot
+                if any(done for _,done in f['batches']):
+                    searched.add(f['team'])
+                if len(searched)==2:
+                    duel.stop()
+        watchdog = threading.Timer(180,duel.stop)
+        watchdog.start()
+        try:
+            duel.play([decks[d] for d in pair],['plus','original'],42,8000,None,frame,
+                      production=True,log_tag=pair[0])
+        finally:
+            watchdog.cancel()
+        assert len(found)==len(searched)==2, (pair,found,searched)
+        print('Game profiles and deck scripts verified:',found,flush=True)
 
 
 def check(server,quant=False,stop_early=False,require_native=False):
@@ -81,8 +114,8 @@ def check(server,quant=False,stop_early=False,require_native=False):
             side=opening[-1]['sides'][0]
             print('Steps, mean ms, peak ms:',len(times),sum(times)/len(times),max(times))
             print('Board:',[c[1] for c in side['monsters']+side['spells']+[side['field']] if c])
-            assert all(not f['replies'] or 0<=f['replies'][1]*2<=f['replies'][0] for f in opening)
-            assert all(f['ai']=={'version':'plus','backend':'PipeExecutor'} and f['legal'] for f in opening)
+            assert all(f['ai']['version']=='plus' and f['ai']['backend']=='PipeExecutor'
+                       and f['legal'] for f in opening)
             native=[f['native'] for f in opening]
             assert all(0 <= n['usable'] <= n['outputs'] <= n['tasks'] for n in native), native
             assert any(f['batches'] for f in opening)
@@ -102,8 +135,11 @@ def check(server,quant=False,stop_early=False,require_native=False):
     assert frames[-1]['team']==-1 and len(frames)==game['length']
     for i in (0,1):
         assert game['searched'][i] and any(f['team']==i and f['scores'] for f in frames)
-        assert all(f['ai']=={'version':settings['versions'][i],'backend':'PipeExecutor'} and f['legal']
+        assert all(f['ai']['version']==settings['versions'][i] and
+                   f['ai']['backend']=='PipeExecutor' and f['legal']
                    for f in frames if f['team']==i)
+    assert [bot['deck'] for bot in game['bots']]==settings['decks']
+    assert all(bot['profile']==bot['deck'] for bot in game['bots'])
     assert all(len(f['sides'])==2 for f in frames)
     assert any(f.get('source') and f.get('traces') for f in frames if f['team']==0)
     assert any(any(s['monsters']) for f in frames for s in f['sides'])
@@ -120,12 +156,16 @@ if __name__=='__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--quant',action='store_true',help='report the timed Super Quant opening and Rust outputs')
     mode.add_argument('--stop',action='store_true',help='stop and restart after production workers launch')
+    mode.add_argument('--scripts',action='store_true',help='verify built-in tiers and scripts in production matches')
     parser.add_argument('--require-native',action='store_true',
                         help='fail if the --quant opening has no usable Rust route')
     args = parser.parse_args()
     if args.require_native and not args.quant:
         parser.error('--require-native requires --quant')
     with tempfile.TemporaryDirectory() as folder:
+        if args.scripts:
+            check_scripts(Path(folder))
+            sys.exit(0)
         with serve(Path(folder)) as server:
             threading.Thread(target=server.serve_forever,daemon=True).start()
             try:

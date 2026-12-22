@@ -11,6 +11,7 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from arena.engine import Duel, prepare
+from arena.decks import catalog as deck_catalog
 from lumens_zh.paths import Game
 
 
@@ -49,8 +50,7 @@ def summarize(frames):
 
 
 def run(folder,args):
-    entries = json.loads((Game().tree/'content/game/enemy_decks.json').read_text(encoding='utf-8-sig'))
-    catalog = {d['id']:{k:d[k] for k in ('main','extra')} for d in entries}
+    catalog = deck_catalog(Game())
     matches = [args.decks,*args.match]
     for match in matches:
         if unknown := set(match)-catalog.keys():

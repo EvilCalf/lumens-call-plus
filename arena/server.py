@@ -20,7 +20,8 @@ if __name__ == '__main__':
         sys.exit(0)
     os.environ['LUMENS_ZH_GAME'] = str(game)
 
-from arena.engine import Duel, prepare, prepare_workers
+from arena.engine import Duel, prepare, prepare_workers, refresh_search_config
+from arena.decks import catalog
 from arena.art import ArtCache
 from arena.audit import flags, local_manifest
 from lumens_zh import ai
@@ -44,7 +45,7 @@ class Arena:
         self.match = None
         self.names = load(ROOT/'translations/content/enemy_decks.json')
         self.names.setdefault('Blue-Eyes','青眼白龙')
-        self.decks = {d['id']:d for d in load(Game().tree/'content/game/enemy_decks.json')}
+        self.decks = catalog(Game())
         self.cards = {}
         aliases = {}
         for path in [*Game().card_db_dir.glob('*.cdb'),ROOT/'data/zh-cards.cdb']:
@@ -64,7 +65,7 @@ class Arena:
     def deck(self, item):
         if isinstance(item,str) and item in self.decks:
             d = self.decks[item]
-            return {k:d[k] for k in ('main','extra')}
+            return dict(d)
         if not isinstance(item,dict):
             raise ValueError('请选择卡组')
         deck = {k:item.get(k) for k in ('main','extra')}
@@ -92,7 +93,7 @@ class Arena:
             self.records = []
             self.match = dict(lp=lp,teams=[
                 [self.names.get(self.decks[x]['name'],self.decks[x]['name']) if isinstance(x,str) else 'YDK 自选卡组',
-                 f'{ai.LABEL} 强化 AI' if v=='plus' else '原版 CPU'] for x,v in zip(body['decks'],versions)])
+                 ai.LABEL if v=='plus' else '原版 CPU'] for x,v in zip(body['decks'],versions)])
             self.id += 1
             self.cancel = False
             self.running = True
@@ -106,6 +107,8 @@ class Arena:
                 prepare(self.folder)
                 prepare_workers(self.folder)
                 (self.folder/'ready').touch()
+            else:
+                refresh_search_config(self.folder)
             manifest = local_manifest(self.folder,lp)
             for i in range(n):
                 flip = i%2
@@ -141,6 +144,7 @@ class Arena:
                         if result['winner']<2:
                             result['winner'] ^= 1
                         result['searched'].reverse()
+                        result['bots'].reverse()
                     game.update(result)
             self.message = '模拟完成'
         except Exception as exc:

@@ -8,15 +8,15 @@ import msvcrt
 from pathlib import Path
 import random
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from arena.engine import Duel, INTERNAL, prepare
-from lumens_zh import ai, lua_traits
+from arena.engine import Duel, INTERNAL, prepare, prepare_workers
+from arena.decks import catalog, ai_content
+from lumens_zh import ai
 from lumens_zh.paths import Game
 
 
@@ -143,35 +143,28 @@ def report(db):
 
 def run(args, db):
     game = Game()
-    entries = json.loads((game.tree/'content/game/enemy_decks.json').read_text(encoding='utf-8-sig'))
-    decks = {d['id']:{k:d[k] for k in ('main','extra')} for d in entries}
-    if len(decks)!=len(entries):
-        raise ValueError('duplicate built-in deck IDs')
+    decks = catalog(game)
+    production = args.speed=='full'
+    speed = None if production else args.speed
     games = list(mirror_schedule(decks,args.mirrors,args.seed) if args.mirrors else
                  schedule(decks,args.rounds,args.seed))
     with tempfile.TemporaryDirectory(prefix='lumens-league-') as tmp:
         folder = Path(tmp)
         prepare(folder)
-        if args.baseline != 'original':
-            rev = subprocess.check_output(['git','rev-parse','--verify',args.baseline+'^{commit}'],
-                                          cwd=ai.ROOT,text=True).strip()
-            sources = {n:subprocess.check_output(['git','show',f'{rev}:ai/{n}'],cwd=ai.ROOT)
-                       for n in ('build.py','hybrid.py','strategy.py')}
-            baseline = ai.build((folder/'original.bin').read_bytes(),sources=sources,
-                                expected=ai.V64 if rev.startswith('55b0188') else None)
-            (folder/'baseline.bin').write_bytes(baseline)
-        else:
-            rev,baseline = 'original',(folder/'original.bin').read_bytes()
-        manifest = dict(schema=1, decks=digest(encode(decks).encode()), catalog=len(decks),
+        if production:
+            prepare_workers(folder)
+        manifest = dict(schema=4, decks=digest(encode(decks).encode()), catalog=len(decks),
+                        bot_content=ai_content(game),
+                        search_config=digest((folder/ai.SEARCH_CONFIG).read_bytes()),
                         runtime=game.runtime.name, core=digest((INTERNAL/'ygo_res/vendor/build/ocgcore.dll').read_bytes()),
                         card_db={p.name:digest(p.read_bytes()) for p in sorted(game.card_db_dir.glob('*.cdb'))},
-                        baseline=ai.fingerprint(baseline), revision=rev, candidate=ai.PLUS,
-                        index=digest((folder/lua_traits.NAME).read_bytes()),
+                        baseline=ai.STOCK, revision='original', candidate=ai.PLUS,
                         harness={n:digest((Path(__file__).parent/n).read_bytes())
-                                 for n in ('league.py','engine.py','seat.py')},
-                        rounds=args.rounds, seed=args.seed, lp=args.lp, speed=args.speed,
+                                   for n in ('league.py','engine.py','seat.py','decks.py')},
+                        rounds=args.rounds, seed=args.seed, lp=args.lp, speed=speed,
                         max_jobs=args.max_jobs, timeout=args.timeout, workers=args.workers,
-                        info='version-default', engine='arena-python')
+                        production=production, max_decisions=2400,
+                        info='game-offline-search', engine='arena-isolated' if production else 'arena-python')
         if args.mirrors:
             manifest.update(mirrors=args.mirrors)
         plan(db,manifest,games)
@@ -185,7 +178,7 @@ def run(args, db):
         def play(g):
             if stop.is_set():
                 return None
-            # Images and index are read-only; each match gets independent stderr files.
+            # Images are read-only; each match gets independent stderr files.
             duel = Duel(folder)
             with lock:
                 if stop.is_set():
@@ -211,14 +204,14 @@ def run(args, db):
                     if key:
                         limits[seat][key] = limits[seat].get(key,0)+1
                 jobs[seat] += sum(done for _,done in f['batches'])
-            versions = ['baseline' if rev!='original' else 'original']*2
+            versions = ['original']*2
             versions[g['seat']] = 'plus'
             timer.start()
             result, reason = None,None
             try:
                 result = duel.play([decks[x] for x in g['decks']],versions,g['seed'],
-                                   args.lp,args.speed,frame,fixed_work=args.max_jobs,metrics_only=True,
-                                   log_tag=g['id'])
+                                   args.lp,speed,frame,fixed_work=args.max_jobs,metrics_only=True,
+                                   log_tag=g['id'],production=production,max_decisions=manifest['max_decisions'])
             except (RuntimeError,ValueError,OSError) as exc:
                 reason = str(exc)
             finally:
@@ -230,7 +223,8 @@ def run(args, db):
             status = ('timeout' if timeout.is_set() else 'error' if not result else
                       'limit' if result['winner']==3 else 'finished')
             return dict(status=status,winner=result['winner'] if result else None, reason=reason,
-                        turn=turn, ms=ms, sources=sources, limits=limits, jobs=jobs, seconds=round(time.monotonic()-t,2))
+                        turn=turn, ms=ms, sources=sources, limits=limits, jobs=jobs,
+                        bots=result.get('bots') if result else None, seconds=round(time.monotonic()-t,2))
 
         pool = ThreadPoolExecutor(max_workers=args.workers)
         queue = iter(pending)
@@ -266,12 +260,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('db', type=Path, help='SQLite result file')
     p.add_argument('--report',action='store_true')
-    p.add_argument('--baseline',default='55b0188',help='Git revision or original')
+    p.add_argument('--baseline',choices=('original',),default='original')
     p.add_argument('--rounds',type=int,default=2)
     p.add_argument('--mirrors',type=int,default=0,help='sample N decks and play each against itself with an AI seat swap')
     p.add_argument('--seed',type=int,default=42)
     p.add_argument('--lp',type=int,choices=(4000,8000),default=8000)
-    p.add_argument('--speed',choices=('fast','normal','full'),default='fast')
+    p.add_argument('--speed',choices=('fast','normal','full'),default='full',
+                   help='full uses the game budget and isolated workers; fast and normal are debug budgets')
     p.add_argument('--max-jobs',type=int,default=0,help='fixed Python simulations per decision; 0 uses wall time')
     p.add_argument('--timeout',type=int,default=300,help='wall seconds per game')
     p.add_argument('--workers',type=int,default=2)

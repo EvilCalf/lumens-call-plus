@@ -38,8 +38,7 @@ import json
 config = json.loads(sys.stdin.buffer.readline())
 plus = config['plus']
 production = config.get('production', False)
-pool_probe = config.get('probe') == 'pool'
-if production or pool_probe:
+if production:
     # The frozen explorer executable is captured as the pipe-worker command
     # at import time. It must be the isolated copy, never the installed host.
     sys.executable = binary
@@ -48,20 +47,19 @@ paths.REPO_ROOT = paths.Path(config['runtime'])
 paths.cdb_dir = lambda: paths.Path(config['db'])
 paths.library_path = lambda: paths.Path(internal)/'ygo_res/vendor/build/ocgcore.dll'
 import ygo_host.duel.simulator as m
+from asyncio import Runner
 from ygo_engine.config import DeckList, TeamConfig
+from ygo_ai import factory
+from ygo_ai.config import AISettings, BackendKind
 from ygo_ai.search.agent import SearchAgent
+from ygo_ai.search.simulator import attach_simulator
+from ygo_ai.types import DuelContext, EnemyProfile, Tier
+from ygo_host.duel.runner import AiProfile, HostConfig, default_agent_factory
 
 if config.get('ai_log'):
     # Diagnostics only: the seat log receives the AI's host.log lines.
     import logging
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format='%(message)s')
-
-if plus:
-    from ygo_ai.search.simulator import lua_index
-    sys._MEIPASS = internal if production else os.path.dirname(binary)
-    if not lua_index():
-        raise RuntimeError('Lua index unavailable')
-    sys._MEIPASS = internal
 
 profile = None
 if config.get('profile'):
@@ -151,7 +149,7 @@ if config.get('profile'):
 # Preserve ordinary scoring and search, without starting the host's worker pool.
 worker, simulation = m._Worker(), m._Worker()
 async def local_run(self, tasks, budget):
-    end = min(time.monotonic() + budget.time_cap_s, self._deadline)
+    end = time.monotonic() + budget.time_cap_s
     answers = []
     fixed = config.get('fixed_work')
     work = tasks[:self.work_left] if fixed else tasks
@@ -176,25 +174,13 @@ async def local_run(self, tasks, budget):
                 elapsed[reason] = elapsed.get(reason,0) + (time.perf_counter_ns()-started)
     self.work_left -= len(answers)
     self.batches.append((len(tasks), len(answers)))
+    if not fixed and len(answers) < len(tasks):
+        self.stats['cap_hits'] += 1
+        return None
     return answers
 
 
-if not production and not pool_probe:
-    if plus:
-        m._base_run = local_run
-    else:
-        m.ReplaySimulator._run = local_run
-if production:
-    run_owner, run_name = (m, '_base_run') if plus else (m.ReplaySimulator, '_run')
-    original_run = getattr(run_owner,run_name)
-
-    async def observed_run(self, tasks, budget):
-        outputs = await original_run(self,tasks,budget)
-        self.batches.append((len(tasks),len(outputs or ())))
-        return outputs
-
-    setattr(run_owner,run_name,observed_run)
-base = m._absorb_base if plus else m._Rollout._absorb
+base = m._Rollout._absorb
 # Profiling can wrap the stock method in a closure. The continuous match
 # needs the original bytecode, not the wrapper that delegates to it.
 base = getattr(base,'__wrapped__',base)
@@ -223,10 +209,6 @@ class Player(SearchAgent):
                 return await super().decide(request)
             finally:
                 m.time = original_clock
-        if config.get('fixed_work') and plus:
-            sim._deadline = time.monotonic()+3600
-            sim._forks, sim._replies = 0, []
-            return await m._decide(self, request)
         return await super().decide(request)
 
     async def _adopt_line(self, *args, **kwargs):
@@ -251,19 +233,23 @@ class Player(SearchAgent):
 
 
 class ObservedSimulator(m.ReplaySimulator):
+    async def _run(self, tasks, budget):
+        if config.get('fixed_work') or config.get('profile'):
+            return await local_run(self, tasks, budget)
+        outputs = await super()._run(tasks, budget)
+        self.batches.append((len(tasks),len(outputs or ())))
+        return outputs
+
     def planned(self, *args, **kwargs):
         ids = super().planned(*args, **kwargs)
         self.planned_ids = ids
         return ids
 
     async def _run_native(self, tasks, budget):
-        probe=config.get('probe')
-        if not probe and not production:
+        if not production:
             return await super()._run_native(tasks,budget)
         self.native_sample['calls'] += 1
         self.native_sample['tasks'] += len(tasks)
-        if probe=='empty':
-            return []
         outputs=await super()._run_native(tasks,budget)
         self.native_sample['outputs'] += len(outputs or ())
         self.native_sample['usable'] += sum(
@@ -333,42 +319,34 @@ class Match(m._Rollout):
                 raise ValueError('branch menu or seat changed')
             if branch['index'] is not None:
                 option = request.options[branch['index']]
-                if plus and request.kind == 'idle' and option.kind == 'spsummon':
-                    sim._summon_intent = (request.turn, option.label)
                 self.action = dict(label=option.label,source='forced',options=labels,
                                    scores=[],batches=[],ms=0)
                 return [option.id], None
-        agent.scores = []
-        agent.traces = []
-        agent.line_adopted = False
+        player.scores = []
+        player.traces = []
+        player.line_adopted = False
         sim.planned_ids = None
         sim.batches = []
-        if config.get('probe') or production:
+        if production:
             sim.native_sample=dict(calls=0,tasks=0,outputs=0,usable=0)
         sim.work_left = config.get('fixed_work') or 0
         before = time.monotonic()
-        sim._deadline = before + getattr(m,'DECISION_TIME_CAP_S',9.35)
+        cap_hits = sim.stats['cap_hits']
         measurement = None
         if config.get('profile'):
             profile = dict(stack=[],ns={},counts={},errors={},error_ns={},trace_ns=0)
             try:
                 with span('search_other'):
-                    answer = m.run_now(agent.decide(request))
+                    answer = runner.run(agent.decide(request))
                 measurement = {k:profile[k] for k in ('ns','counts','errors','error_ns','trace_ns')}
             finally:
                 profile = None
-        elif production:
-            answer = runner.run(agent.decide(request))
-        elif config.get('probe'):
-            import asyncio
-            answer = asyncio.run(agent.decide(request))
         else:
-            answer = m.run_now(agent.decide(request))
-        source = ('new_line' if agent.line_adopted else
+            answer = runner.run(agent.decide(request))
+        source = ('new_line' if player.line_adopted else
                   'cached_line' if sim.planned_ids and list(sim.planned_ids)==list(answer.option_ids) else
-                  'scored' if agent.scores else 'fallback')
-        # Which limit ended the search, if any; the decision deadline wins over the job cap.
-        limit = ('deadline' if time.monotonic() >= sim._deadline-.5 else
+                  'scored' if player.scores else 'fallback')
+        limit = ('deadline' if sim.stats['cap_hits'] > cap_hits else
                  'budget' if config.get('fixed_work') and sim.work_left <= 0 else None)
         reason = None
         if source == 'fallback':
@@ -381,26 +359,22 @@ class Match(m._Rollout):
                                ms=round((time.monotonic()-before)*1000))
             if measurement is not None:
                 self.action['profile'] = measurement
-                self.action['scores'] = agent.scores
+                self.action['scores'] = player.scores
             return list(answer.option_ids), answer.value
         names = {o.id:o.label for o in request.options}
         def label(ids):
             return ' + '.join(names.get(i,i) for i in ids)
         self.action = dict(label=label(answer.option_ids) or str(answer.value or request.kind),
-                           forks=getattr(sim,'_forks',0), replies=getattr(sim,'_replies',[]),
-                           source=source,limit=limit,reason=reason,traces=agent.traces,
+                           source=source,limit=limit,reason=reason,traces=player.traces,
                            options=[o.label for o in request.options],
                            batches=sim.batches,
-                           scores=[[label(ids), score] for ids,score in agent.scores],
+                           scores=[[label(ids), score] for ids,score in player.scores],
                            ms=round((time.monotonic()-before)*1000))
-        if branch:
-            self.action['continuation'] = len(getattr(sim,'_carry',()))
-        if config.get('probe') or production:
+        if production:
             self.action['native']=sim.native_sample
             self.action['legal']=set(answer.option_ids)<=names.keys()
-        if production:
             self.action['ai']=dict(version='plus' if plus else 'original',
-                                   backend=type(pool.executor).__name__)
+                                   backend=type(pool.executor).__name__, **bot_info)
         return list(answer.option_ids), answer.value
 
     def _our_choice(self, decision):
@@ -431,47 +405,67 @@ teams = tuple(TeamConfig(duelists=(DeckList(main=tuple(d['main']),extra=tuple(d[
                          starting_lp=lp) for d in config['decks'])
 duel = m.DuelConfig(teams=teams, seed=config['seed'], first_team=0, shuffle_decks=True)
 setup = m.SeatSetup(dict(p1='A',ai='B'),(lp,lp),lp,solo='p1')
-task = m.RolloutTask('watch',duel,setup,config['seat'],(),b'',m.RolloutPolicy(),0,
+own = config['decks'][0 if config['seat']=='p1' else 1]
+tier = Tier(own.get('tier', Tier.BOSS))
+name = own.get('name', 'YDK')
+host_config = HostConfig(content_dir=paths.Path(config['content_dir']),
+                         ai=AISettings(backend=BackendKind.SEARCH))
+make_agent = default_agent_factory(host_config, duel.seed, own.get('id', ''), solo=True)
+# Let the game build its search backend and scripted fallback.
+factory.SearchAgent = Player
+try:
+    agent = make_agent(AiProfile(tier=tier.value), None)
+finally:
+    factory.SearchAgent = SearchAgent
+player = next(candidate.agent for candidate in agent.chain if isinstance(candidate.agent, Player))
+policy = agent.rollout_policy
+script = getattr(player.bot, 'script', None)
+bot_info = dict(tier=policy.tier.value, deck=own.get('id'),
+                profile=policy.profile.deck_id if policy.profile else None,
+                script=script.__name__ if script else None)
+task = m.RolloutTask('watch',duel,setup,config['seat'],(),b'',policy,0,
                      playout=True,hide=False,max_decisions=config.get('max_decisions',800))
-if pool_probe:
-    exec(open('pool_probe.py','rb').read())
-    raise SystemExit(0)
 snap = worker.snapshot(task)
 core = worker.core(snap.core_config or duel)
-runner = pool = None
+runner, pool = Runner(), None
 try:
     match = Match(worker, task, snap, core)
     if production:
-        from asyncio import Runner
-        runner = Runner()
         pool = m.host_pool()
         if type(pool.executor).__name__ != 'PipeExecutor':
             raise RuntimeError('spectator requires an isolated PipeExecutor')
         budget, native = None, None
     else:
         pool = m.InlinePool()
-        native = config.get('probe') in ('native','empty')
+        native = False
         budget = dict(fast=m.SearchBudget(playouts=0,rollouts_per_candidate=1,time_cap_s=1),
                       normal=m.SearchBudget(playouts=6,rollouts_per_candidate=2,time_cap_s=7,line_cap_s=9),
                       full=None)[config['speed']]
     sim = ObservedSimulator(config=duel,setup=setup,seat=task.seat,policy=task.policy,
                             pool=pool,native=native)
-    if config.get('fixed_work') and not config.get('profile'):
-        budget = budget.model_copy(update=dict(time_cap_s=3600,line_cap_s=3600))
-    agent = Player(match.bot,budget=budget)
-    agent.attach_simulator(sim)
+    if budget is not None:
+        if config.get('fixed_work') and not config.get('profile'):
+            budget = budget.model_copy(update=dict(time_cap_s=3600,line_cap_s=3600))
+        player.budget = budget
+    attach_simulator(agent, sim)
+    runner.run(agent.start_duel(DuelContext(
+        duel_id='watch', enemy=EnemyProfile(name=name, deck_name=name,
+                                          strategy=own.get('strategy_summary','')),
+        tier=policy.tier, opponents=['A' if config['seat']=='ai' else 'B'], seed=duel.seed)))
     result = match.run().result
     if result.error:
         raise RuntimeError(result.error)
     winner = {'us':match.team,'them':1-match.team,'draw':2,None:3}[result.state.winner]
-    emit(winner=winner, final=board(match.state), searched=agent.stats['searched'])
+    emit(winner=winner, final=board(match.state), searched=player.stats['searched'], bot=bot_info)
 finally:
     try:
-        if runner:
-            try:
-                runner.close()
-            finally:
-                if pool is not None:
-                    pool.executor.shutdown()
+        try:
+            runner.run(agent.close())
+        finally:
+            runner.close()
     finally:
-        core.close()
+        try:
+            if production and pool is not None:
+                pool.executor.shutdown()
+        finally:
+            core.close()

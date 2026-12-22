@@ -1,6 +1,8 @@
 """Manage only the AI module slots, independent of the server translation hook."""
 import hashlib
+import json
 import marshal
+import math
 import shutil
 import subprocess
 import sys
@@ -8,11 +10,16 @@ import tempfile
 from pathlib import Path
 
 from . import frozen_host as host
-from . import lua_traits
 from .paths import ROOT
 
 MODULES = ("ygo_ai.search.simulator", "ygo_ai.search.evaluate", "ygo_engine.hidden",
            "ygo_host.duel.sim_opponent", "ygo_host.duel.native_sim", "ygo_host.duel.simulator")
+FACTORY = "ygo_ai.factory"
+STOCK_FACTORY = "02c99e9556196a826df95ad135bee8095653ae044af076170da9942d7d1af73c"
+RESTORE_MODULES = (*MODULES, FACTORY)
+PATCH_MODULES = (MODULES[0], FACTORY)
+SEARCH_CONFIG = "lumens-plus-search.json"
+SEARCH_CONFIG_ENV = "LUMENS_PLUS_SEARCH_CONFIG"
 STOCK = "d3c6a137448a7a1908b02e23944036e8b1469ecbd98db2a08d4b04461e6e23fe"
 V3 = "084aec337acc46922ab5bda440aacb65b7ec50dfa94080623badd02c80d1c660"
 V4 = "78e2ee2d7fc5053cd37260b161dddbabfc187f8ec9f4d2851b6f95ad80477b34"
@@ -55,22 +62,29 @@ V72 = "5aded3a5ae8e525868d76c688fc55316a2d7893c7014e4700cccc6f15288fb67"
 V73_DEV = "950689fac9d63f977bf5f5f97bbe751c89ad841b95841a63e3035228a8fe3846"
 V73 = "41d867039edaf82ecf1f364c12b810cb568b564530e4e27c437dad6c73b1fa85"
 V74 = "ee3d8da0889599c8d257965c5ae019fa71ffbff22a01de21edb81290fe0844ac"
-PLUS = "8b410f36b43ba5ba8fde7f14099e9cc2410533f9f6b13352c3c00f7e49683c96"
-LABEL = "V7.5"
+V75 = "8b410f36b43ba5ba8fde7f14099e9cc2410533f9f6b13352c3c00f7e49683c96"
+EXPANDED_V1 = "5d36a69c3ad00a4a596c1c525e16c30c9ac66665adc4b8fe7bfa27ed9c957077"
+EXPANDED_V2 = "a23f384fbf3f3c7fac94b24fbe68dd4fe3aa6835881f86f705881aeb1064a15f"
+EXPANDED_V3 = "8eb07889317881bb27022f73ef17d21101f8462f04aa16f0093ee19bd1d66f75"
+PLUS = "ed8c2d974708bc05e9f9885dee4ba9a6ad064d009cb89f8ba370dc651ec3df79"
+LABEL = "原版扩展搜索"
+LEGACY_INDEX = "lumens-plus-effects-v6.json.z"
 # Installed builds whose AI modules match STOCK and pass ai/test.ps1 and arena/smoke.py.
 GAME_VERSIONS = ("0.2.2075", "0.2.2079")
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
             V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7",
             V58: "V5.8", V60: "V6.0", V61: "V6.1", V62: "V6.2", V63: "V6.3",
             V64: "V6.4", V65: "V6.5", V651: "V6.5.1", V66: "V6.6", V661: "V6.6.1",
-            V662: "V6.6.2", V663: "V6.6.3", V664: "V6.6.4", V665: "V6.6.5", V666: "V6.6.6", V667: "V6.6.7", V668: "V6.6.8", V669: "V6.6.9", V6610: "V6.6.10", V6611: "V6.6.11", V6612: "V6.6.12", V6613: "V6.6.13", V6614: "V6.6.14", V6615: "V6.6.15", V6616: "V6.6.16", V6617: "V6.6.17", V6618: "V6.6.18", V70: "V7.0", V71: "V7.1", V72: "V7.2", V73_DEV: "V7.3 preview", V73: "V7.3", V74: "V7.4", PLUS: LABEL}
+            V662: "V6.6.2", V663: "V6.6.3", V664: "V6.6.4", V665: "V6.6.5", V666: "V6.6.6", V667: "V6.6.7", V668: "V6.6.8", V669: "V6.6.9", V6610: "V6.6.10", V6611: "V6.6.11", V6612: "V6.6.12", V6613: "V6.6.13", V6614: "V6.6.14", V6615: "V6.6.15", V6616: "V6.6.16", V6617: "V6.6.17", V6618: "V6.6.18", V70: "V7.0", V71: "V7.1", V72: "V7.2", V73_DEV: "V7.3 preview", V73: "V7.3", V74: "V7.4", V75: "V7.5",
+            EXPANDED_V1: "原版扩展搜索（旧预算）", EXPANDED_V2: "原版扩展搜索（旧预算）",
+            EXPANDED_V3: "原版扩展搜索（旧预算）", PLUS: LABEL}
 
 
-def slots(binary):
+def slots(binary, modules=MODULES):
     start = binary.rindex(b"PYZ\0")
     index = start + int.from_bytes(binary[start+8:start+12], "big")
     entries = dict(marshal.loads(binary[index:]))
-    for name in MODULES:
+    for name in modules:
         _, offset, size = entries[name]
         if offset < 12 or start + offset + size > index:
             raise ValueError("AI 模块位置无效")
@@ -78,7 +92,25 @@ def slots(binary):
 
 
 def fingerprint(binary):
-    return hashlib.sha256(b"".join(binary[s] for s in slots(binary))).hexdigest()
+    *legacy, factory = (binary[s] for s in slots(binary, RESTORE_MODULES))
+    if hashlib.sha256(factory).hexdigest() != STOCK_FACTORY:
+        legacy.append(factory)
+    return hashlib.sha256(b"".join(legacy)).hexdigest()
+
+
+def search_multiplier(path=None):
+    path = ROOT / "ai" / "search.json" if path is None else path
+    try:
+        factor = json.loads(path.read_text(encoding="utf-8-sig"))["boss_multiplier"]
+        if type(factor) is int and factor >= 1 and math.isfinite(4.0 * factor):
+            return factor
+    except (ValueError, KeyError, TypeError, OverflowError):
+        pass
+    raise ValueError(f"{path.name} 的 boss_multiplier 须为正整数")
+
+
+def search_config():
+    return json.dumps({"boss_multiplier": search_multiplier()}).encode("ascii")
 
 
 def backup_path():
@@ -89,8 +121,26 @@ def backup_path():
     return legacy if legacy.exists() and not current.exists() else current
 
 
-def index_path():
-    return host.HOST.parent / "_internal" / lua_traits.NAME
+def stock_image():
+    """Restore original AI in memory, preserving the current translation hook."""
+    return restore_slots(host.HOST.read_bytes())
+
+
+def restore_slots(current):
+    version = fingerprint(current)
+    if version == STOCK:
+        return current
+    if version not in VERSIONS:
+        raise ValueError("不支持此 AI 版本")
+    original = backup_path().read_bytes()
+    if fingerprint(original) != STOCK:
+        raise ValueError("原版 AI 备份校验失败")
+    output = bytearray(current)
+    for dest, src in zip(slots(current, RESTORE_MODULES), slots(original, RESTORE_MODULES)):
+        if dest.stop - dest.start != src.stop - src.start:
+            raise ValueError("AI 模块长度不匹配")
+        output[dest] = original[src]
+    return bytes(output)
 
 
 def status():
@@ -98,9 +148,13 @@ def status():
         value = fingerprint(host.HOST.read_bytes())
     except (OSError, KeyError, ValueError, EOFError):
         return "无法识别"
-    if value in (V60, V61, V62, V63, V64, V65, V651, V66, V661, V662, V663, V664, V665, V666, V667, V668, V669, V6610, V6611, V6612, V6613, V6614, V6615, V6616, V6617, V6618, V70, V71, V72, V73_DEV, V73, V74, PLUS) and not index_path().is_file():
-        return VERSIONS[value] + "（缺少效果索引，请选 A 修复）"
-    return VERSIONS.get(value, "未支持的版本")
+    if value == PLUS:
+        try:
+            factor = search_multiplier(host.HOST.parent / "_internal" / SEARCH_CONFIG)
+            return f"{LABEL}（Boss × {factor}）"
+        except (OSError, ValueError):
+            return f"{LABEL}（使用原版 Boss 预算）"
+    return VERSIONS.get(value, "不支持的版本")
 
 
 # The packaged game and the launcher use different Python bytecode versions.
@@ -115,62 +169,51 @@ sys.exit(runtime.PyRun_SimpleString(b"exec(open('build.py','rb').read())") != 0)
 """
 
 
-def build(original, *, sources=None, expected=PLUS):
+def build(original):
+    if fingerprint(original) != STOCK:
+        raise ValueError("仅可在原版 AI 上调整搜索预算")
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         (work / "original.tmp").write_bytes(original)
-        for name in ("build.py", "hybrid.py", "strategy.py"):
-            if sources is None:
-                shutil.copyfile(ROOT / "ai" / name, work / name)
-            else:
-                (work / name).write_bytes(sources[name])
+        shutil.copyfile(ROOT / "ai" / "build.py", work / "build.py")
         subprocess.run([sys.executable, "-c", COMPILER, str(host.HOST.parent / "_internal")],
                        cwd=work, check=True)
         result = (work / "strong.tmp").read_bytes()
-        if expected is not None and fingerprint(result) != expected:
-            raise ValueError("AI 模块重建校验失败")
-        return result
+    patched = sorted(slots(original, PATCH_MODULES), key=lambda item: item.start)
+    if len(result) != len(original) or any(
+            result[a:b] != original[a:b] for a,b in zip(
+                [0] + [slot.stop for slot in patched],
+                [slot.start for slot in patched] + [len(original)])):
+        raise ValueError("搜索预算以外的主机内容发生变化")
+    if fingerprint(result) != PLUS:
+        raise ValueError("扩展搜索模块校验失败")
+    return result
 
 
 def change(enable):
+    settings = search_config() if enable else None
     current = host.HOST.read_bytes()
-    version = fingerprint(current)
-    if version not in VERSIONS:
-        raise ValueError("不支持此 AI 版本")
-    index = index_path()
-    if enable and version == PLUS:
-        host._atomic(index, lua_traits.compile_index())
-        return
-    if not enable and version == STOCK:
-        index.unlink(missing_ok=True)
-        return
-    backup = backup_path()
-    if not backup.exists() and version == STOCK:
-        host._atomic(backup, current)
-    original = backup.read_bytes()
-    if fingerprint(original) != STOCK:
-        raise ValueError("原版 AI 备份校验失败")
-    output = bytearray(current)
-    for dest, src in zip(slots(current), slots(original)):
-        if dest.stop - dest.start != src.stop - src.start:
-            raise ValueError("AI 模块长度不匹配")
-        output[dest] = original[src]
-    result = build(output) if enable else bytes(output)
-    if enable:
-        data = lua_traits.compile_index()
-        previous = index.read_bytes() if index.exists() else None
+    stock = restore_slots(current)
+    result = build(stock) if enable else stock
+    if enable and not backup_path().exists():
+        host._atomic(backup_path(), stock)
     if host.HOST.read_bytes() != current:
         raise ValueError("主机文件已变化，请重新操作")
+    internal = host.HOST.parent / "_internal"
+    config_path = internal / SEARCH_CONFIG
     if enable:
-        host._atomic(index, data)
+        previous = config_path.read_bytes() if config_path.is_file() else None
+        host._atomic(config_path, settings)
     try:
-        host._atomic(host.HOST, result)
+        if result != current:
+            host._atomic(host.HOST, result)
     except OSError:
         if enable:
             if previous is None:
-                index.unlink(missing_ok=True)
+                config_path.unlink(missing_ok=True)
             else:
-                host._atomic(index, previous)
+                host._atomic(config_path, previous)
         raise
     if not enable:
-        index.unlink(missing_ok=True)
+        config_path.unlink(missing_ok=True)
+    (internal / LEGACY_INDEX).unlink(missing_ok=True)

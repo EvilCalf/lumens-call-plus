@@ -5,16 +5,16 @@ import json
 from pathlib import Path
 import random
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from threading import Event, Timer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from arena.engine import Duel, INTERNAL, prepare
+from arena.engine import Duel, INTERNAL, prepare, prepare_workers
+from arena.decks import catalog, ai_content
 from arena.league import digest, encode
 from arena.replay import verify
-from lumens_zh import ai, lua_traits
+from lumens_zh import ai
 from lumens_zh.paths import Game
 
 
@@ -98,13 +98,15 @@ def flags(frames):
 def local_manifest(folder, lp):
     """What environment() checks, for a game played outside the league with images prepared in folder."""
     game = Game()
-    decks = {d['id']:{k:d[k] for k in ('main','extra')} for d in json.loads(
-        (game.tree/'content/game/enemy_decks.json').read_text(encoding='utf-8-sig'))}
+    decks = catalog(game)
     return dict(decks=digest(encode(decks).encode()), runtime=game.runtime.name,
+                bot_content=ai_content(game),
+                search_config=digest((folder/ai.SEARCH_CONFIG).read_bytes()),
                 core=digest((INTERNAL/'ygo_res/vendor/build/ocgcore.dll').read_bytes()),
                 card_db={p.name:digest(p.read_bytes()) for p in sorted(game.card_db_dir.glob('*.cdb'))},
-                harness={n:digest((Path(__file__).parent/n).read_bytes()) for n in ('engine.py','seat.py')},
-                candidate=ai.PLUS, index=digest((folder/lua_traits.NAME).read_bytes()),
+                harness={n:digest((Path(__file__).parent/n).read_bytes())
+                         for n in ('engine.py','seat.py','decks.py')},
+                candidate=ai.PLUS,
                 baseline=ai.fingerprint((folder/'original.bin').read_bytes()), revision='original',
                 lp=lp, speed=None, max_jobs=0)
 
@@ -112,28 +114,21 @@ def local_manifest(folder, lp):
 def environment(manifest, folder):
     """Rebuild the league's images in folder; returns decks and the baseline version name."""
     game = Game()
-    decks = {d['id']:{k:d[k] for k in ('main','extra')} for d in json.loads(
-        (game.tree/'content/game/enemy_decks.json').read_text(encoding='utf-8-sig'))}
+    decks = catalog(game)
     if (digest(encode(decks).encode()) != manifest['decks'] or
+            ai_content(game)!=manifest.get('bot_content') or
             game.runtime.name!=manifest['runtime'] or
             digest((INTERNAL/'ygo_res/vendor/build/ocgcore.dll').read_bytes())!=manifest['core'] or
             {p.name:digest(p.read_bytes()) for p in game.card_db_dir.glob('*.cdb')}!=manifest['card_db'] or
             any(digest((Path(__file__).parent/n).read_bytes())!=manifest['harness'][n]
-                for n in ('engine.py','seat.py'))):
+                for n in ('engine.py','seat.py','decks.py'))):
         raise ValueError('league cards, runtime, core or replay harness has changed')
     prepare(folder)
-    if ai.PLUS!=manifest['candidate'] or digest((folder/lua_traits.NAME).read_bytes())!=manifest['index']:
-        raise ValueError('league candidate or Lua index has changed')
-    rev = manifest['revision']
-    if rev=='original':
-        if ai.fingerprint((folder/'original.bin').read_bytes())!=manifest['baseline']:
-            raise ValueError('league baseline has changed')
-        return decks,'original'
-    sources = {n:subprocess.check_output(['git','show',f'{rev}:ai/{n}'],cwd=ai.ROOT)
-               for n in ('build.py','hybrid.py','strategy.py')}
-    image = ai.build((folder/'original.bin').read_bytes(),sources=sources,expected=manifest['baseline'])
-    (folder/'baseline.bin').write_bytes(image)
-    return decks,'baseline'
+    if digest((folder/ai.SEARCH_CONFIG).read_bytes()) != manifest.get('search_config'):
+        raise ValueError('league search config has changed')
+    if ai.PLUS != manifest['candidate'] or ai.STOCK != manifest['baseline']:
+        raise ValueError('league AI has changed')
+    return decks,'original'
 
 
 def run(db, output, count, risks, seed, timeout, lost=False, workers=1):
@@ -150,6 +145,8 @@ def run(db, output, count, risks, seed, timeout, lost=False, workers=1):
     with tempfile.TemporaryDirectory(prefix='lumens-audit-') as tmp:
         folder = Path(tmp)
         decks,old = environment(manifest,folder)
+        if manifest.get('production'):
+            prepare_workers(folder)
         def review(item):
             g,original,stratum = item
             path = output/(g['id']+'.json')
@@ -166,7 +163,9 @@ def run(db, output, count, risks, seed, timeout, lost=False, workers=1):
             try:
                 result = duel.play([decks[d] for d in g['decks']],versions,g['seed'],
                                    manifest['lp'],manifest['speed'],frames.append,
-                                   fixed_work=manifest['max_jobs'],record=lambda step,choice:responses.append([step,choice]))
+                                   fixed_work=manifest['max_jobs'],record=lambda step,choice:responses.append([step,choice]),
+                                   production=manifest.get('production',False),log_tag=g['id'],
+                                   max_decisions=manifest.get('max_decisions',800))
             except (RuntimeError,ValueError,OSError) as exc:
                 error = str(exc)
             finally:

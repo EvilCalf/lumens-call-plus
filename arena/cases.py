@@ -76,8 +76,8 @@ MATCHERS = {'swordsoul_cancel':('swordsoul_tenyi',swordsoul_cancel),
 
 
 def catalog():
-    return {d['id']:{k:d[k] for k in ('main','extra')} for d in json.loads(
-        (Game().tree/'content/game/enemy_decks.json').read_text(encoding='utf-8-sig'))}
+    from arena.decks import catalog as deck_catalog
+    return deck_catalog(Game())
 
 
 def search(folder, name, seeds, timeout):

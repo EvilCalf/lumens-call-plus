@@ -7,40 +7,43 @@ import subprocess
 import threading
 
 from arena.job import ProcessJob
-from lumens_zh import ai, lua_traits
+from arena.decks import content_dir
+from lumens_zh import ai
 from lumens_zh.paths import Game, ROOT
 
 INTERNAL = ai.host.HOST.parent / '_internal'
 
 
 def prepare(folder):
-    original = ai.backup_path()
-    if not original.exists():
-        original = ai.host.HOST
-    data = original.read_bytes()
-    if ai.fingerprint(data) != ai.STOCK:
-        raise ValueError('缺少匹配的原版 AI 文件')
+    data = ai.stock_image()
     (folder/'original.bin').write_bytes(data)
     (folder/'plus.bin').write_bytes(ai.build(data))
-    (folder/lua_traits.NAME).write_bytes(lua_traits.compile_index())
+    (folder/ai.SEARCH_CONFIG).write_bytes(ai.search_config())
+
+
+def refresh_search_config(folder):
+    """Use the current config for the next spectator batch."""
+    data = ai.search_config()
+    (folder/ai.SEARCH_CONFIG).write_bytes(data)
+    (folder/'workers'/'plus'/'_internal'/ai.SEARCH_CONFIG).write_bytes(data)
 
 
 def prepare_workers(folder, versions=('original','plus')):
-    """Frozen workers must load the same executable and index as their seat."""
+    """Frozen workers must load the same executable as their seat."""
     for version in versions:
         home = folder/'workers'/version
         home.mkdir(parents=True,exist_ok=True)
         internal = home/'_internal'
         shutil.copytree(INTERNAL,internal,dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns(lua_traits.NAME))
+                        ignore=shutil.ignore_patterns(ai.LEGACY_INDEX,ai.SEARCH_CONFIG))
         if version=='plus':
-            shutil.copy2(folder/lua_traits.NAME,internal/lua_traits.NAME)
+            shutil.copyfile(folder/ai.SEARCH_CONFIG,internal/ai.SEARCH_CONFIG)
         shutil.copy2(folder/(version+'.bin'),home/'ygo-host.exe')
 
 
 def worker_environment(game, internal, data):
     env = os.environ.copy()
-    for name in ('YGO_INPROCESS','YGO_UPDATE_DIR','YGO_NATIVE','YGO_NATIVE_SIM'):
+    for name in ('YGO_INPROCESS','YGO_UPDATE_DIR','YGO_NATIVE','YGO_NATIVE_SIM',ai.SEARCH_CONFIG_ENV):
         env.pop(name,None)
     env.update(YGO_ROOT=str(game.runtime), YGO_CARD_DB_DIR=str(game.card_db_dir),
                OCGCORE_LIB=str(internal/'ygo_res/vendor/build/ocgcore.dll'),
@@ -102,11 +105,11 @@ class Duel:
                     kill(proc)
 
     def play(self, decks, versions, seed, lp, speed, frame, *, prefix=(), fixed_work=False,
-             record=None, metrics_only=False, log_tag='seat', profile=False, probe=None,
+             record=None, metrics_only=False, log_tag='seat', profile=False,
              production=False, replay=False, stop_after=None, branch=None, ai_log=False,
              max_decisions=800):
         """replay skips search on prefix steps; stop_after ends the duel after that step."""
-        if production and (speed is not None or fixed_work or profile or probe):
+        if production and (speed is not None or fixed_work or profile):
             raise ValueError('游戏内搜索配置不能使用调试预算')
         game = Game()
         with contextlib.ExitStack() as stack:
@@ -123,12 +126,13 @@ class Duel:
                 if production:
                     binary = self.folder/'workers'/version/'ygo-host.exe'
                     internal = binary.parent/'_internal'
-                    isolated = self.folder/('user-seat-'+tag)
+                    isolated = self.folder/f'user-{log_tag}-{tag}'
                     isolated.mkdir(exist_ok=True)
                     env = worker_environment(game,internal,isolated)
                 else:
-                    binary = self.folder/(version+'.bin')
-                    internal,env = INTERNAL,None
+                    binary, internal = self.folder/(version+'.bin'), INTERNAL
+                    env = os.environ.copy()
+                    env[ai.SEARCH_CONFIG_ENV] = str(self.folder/ai.SEARCH_CONFIG)
                 with self._guard:
                     if self.cancelled.is_set():
                         raise RuntimeError('duel cancelled during startup')
@@ -145,8 +149,9 @@ class Duel:
                             raise
                 proc.stdin.write(str(binary).encode()+b'\n')
                 send(proc,dict(runtime=str(game.runtime),db=str(game.card_db_dir),
+                               content_dir=str(content_dir(game)),
                                plus=version!='original',production=production,
-                               probe=probe if tag=='0' else None,**config))
+                               **config))
                 return proc,log
 
             try:
@@ -162,7 +167,8 @@ class Duel:
                             raise ValueError('双方对战结果不一致')
                         frame(dict(a['final'],team=-1,label='对局结束',scores=[],ms=0))
                         finished = True
-                        return dict(winner=a['winner'],searched=[a['searched'],b['searched']])
+                        return dict(winner=a['winner'],searched=[a['searched'],b['searched']],
+                                    bots=[a['bot'],b['bot']])
                     if (a['step'],a['kind']) != (b['step'],b['kind']) or bool(a.get('wait'))==bool(b.get('wait')):
                         raise ValueError('双方决策不同步，请换一个种子重试')
                     waiting = int(bool(b.get('wait')))

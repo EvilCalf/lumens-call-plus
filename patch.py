@@ -749,8 +749,8 @@ def status():
 MENU = f"""
   Lumen's Call Plus 增强包
   ---------------------
-  F  安装三级汉化和 {ai.LABEL} 强化 AI
-  A  单独启用 {ai.LABEL} 强化 AI（模拟时读取玩家手牌和牌库构成）
+  F  安装三级汉化和 {ai.LABEL}
+  A  单独启用 {ai.LABEL}
   D  仅还原 AI
   1  一级：卡名、卡片效果、系统提示
   2  二级：一级 + 剧情、对话、遗物/诅咒/角色等游戏内容
@@ -771,7 +771,7 @@ def change_ai(enable, both=False):
         return False
     game = Game()
     if enable and (game.version not in ai.GAME_VERSIONS or game.host_pkg is not None):
-        _say(f"强化 AI 仅适配 {' / '.join(ai.GAME_VERSIONS)} 安装版主机。可单独选择汉化。")
+        _say(f"扩展搜索仅适配 {' / '.join(ai.GAME_VERSIONS)} 安装版主机。可单独选择汉化。")
         return False
     if both and enable and not game.roots:
         _say("请先启动游戏一次并关闭，以生成汉化资源。")

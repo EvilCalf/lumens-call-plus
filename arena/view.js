@@ -47,7 +47,7 @@ function setup(i,catalog){
   for(const [id,name,n,x] of catalog)deck.add(new Option(name+' · '+n+' / '+x,id))
   deck.value=i?'blue_eyes':'red_eyes_beatdown'
   if(!deck.value)deck.selectedIndex=i
-   ai.add(new Option('Mod 强化 AI','plus'));ai.add(new Option('原版 CPU','original'))
+   ai.add(new Option('原版扩展搜索','plus'));ai.add(new Option('原版 CPU','original'))
   ai.selectedIndex=i
   file.onchange=async()=>{
     try{
@@ -176,9 +176,6 @@ function render(){
   $('action').textContent=f?(f.team<0?result(games[game]):players[f.team]+'  ›  '+translate(f.label)):(running?'等待 AI 决策…':'选择卡组，开始第一场 AI 对战')
   $('chain').textContent=f?.chain.length?'连锁  '+f.chain.map((x,i)=>(i+1)+' '+translate(x)).join(' → '):''
   $('cost').textContent=f?f.ms+' ms':''
-  const [tested=0,matched=0]=f?.replies||[]
-  $('depth').hidden=!f?.forks&&!tested
-  $('depth').textContent='续招方案 '+(f?.forks||0)+'　已完成反制模拟 '+tested+'　可比较场景 '+matched
   const score=$('scores');score.replaceChildren()
   for(const [label,v] of [...(f?.scores||[])].sort((a,b)=>b[1]-a[1])){
     const row=el('div','result'+(label===f.label?' selected':''),translate(label))
@@ -186,6 +183,11 @@ function render(){
   }
   const sources={new_line:'采用新路线',cached_line:'沿用已有路线',scored:'已比较候选',fallback:'无搜索分数 / 回退'}
   if(f?.source)score.prepend(el('p','',sources[f.source]||f.source))
+  if(f?.ai?.tier){
+    const bot=f.ai
+    score.prepend(el('p','','难度 '+bot.tier+' · '+(bot.profile||'通用 Bot')+
+      (bot.script?' · 专属脚本 '+bot.script.split('.').pop():'')))
+  }
   if(!score.children.length)score.append(el('p','',!f?'等待决策':f.team<0?'本局结束':'本步没有候选评分'))
   const issues={passed_open_battle:'空场跳过战斗',own_field_emptied_extra_return:'己方清场并返回额外',
     decision_over_30s:'决策超过 30 秒',retry_canceled_summon:'取消后重试同一召唤',

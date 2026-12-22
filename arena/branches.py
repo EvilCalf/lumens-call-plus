@@ -97,7 +97,7 @@ def run(folder, record, root, index, original, jobs, timeout, route=()):
                 cancellation=cancellation(trace), turn=end['turn'], us=resources(end['sides'][team]),
                 them=resources(end['sides'][1-team]), responses=responses[step:],
                 label=trace[0]['label'], original=responses[step] == record['responses'][step],
-                actions=[{k:f.get(k) for k in ('step','team','label','source','scores','continuation',
+                actions=[{k:f.get(k) for k in ('step','team','label','source','scores',
                                                'kind','options','traces')} for f in trace])
 
 
