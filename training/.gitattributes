@@ -1,6 +1,0 @@
-*.sh text eol=lf
-*.gz binary
-*.cmd text eol=crlf
-data/BabelCDB/** -text
-data/BabelCDB/*.cdb binary
-data/CardScripts/** -text
