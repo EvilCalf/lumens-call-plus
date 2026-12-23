@@ -13,3 +13,9 @@ translations/NAME_INDEX.md
 game-path.txt
 _work/league/
 _work/lumens-*/
+
+/training/data/*
+!/training/data/BabelCDB/
+!/training/data/CardScripts/
+!/training/data/SOURCES.md
+/training/*.json.gz
