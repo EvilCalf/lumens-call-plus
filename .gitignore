@@ -13,3 +13,6 @@ translations/NAME_INDEX.md
 game-path.txt
 _work/league/
 _work/lumens-*/
+/training/data/
+/training/native/
+/training/policy-*.json

@@ -537,3 +537,20 @@ def install(server_module: Any, **kwargs: Any) -> None:
     except Exception as exc:
         logger.error("Local Claude configuration could not be loaded (%s)", type(exc).__name__)
 # END LOCAL CLAUDE LOADER
+
+# LUMENS RL ADAPTER
+_install_before_rl = install
+
+
+def install(server_module, **kwargs):
+    _install_before_rl(server_module, **kwargs)
+    try:
+        import importlib.util
+        path = _DIR / "game_policy.py"
+        if path.is_file() and (_DIR / "lumens-policy.json").is_file():
+            spec = importlib.util.spec_from_file_location("lumens_game_policy", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module.install(_DIR)
+    except Exception:
+        logger.exception("Lumens model unavailable, keeping original AI")
