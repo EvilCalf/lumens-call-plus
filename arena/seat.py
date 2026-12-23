@@ -301,32 +301,6 @@ class Match(m._Rollout):
             # The recorded response overrides this cheap rollout pick in _our_choice.
             self.action = dict(label='replay',source='prefix',scores=[],batches=[],ms=0)
             return super()._pick(request)
-        policy = config.get('policy')
-        if policy and request.kind == 'idle' and len(request.options) > 1:
-            import math, random
-            if not hasattr(self, 'policy_rng'):
-                self.policy_rng = random.Random(config['seed']*2+self.team)
-            view = board(self.state)
-            own = view['sides'][self.team]
-            other = view['sides'][1-self.team]
-            context = [view['phase'], min(view['turn'],5), len(own['hand']),
-                       sum(map(bool,own['monsters'])), sum(map(bool,other['monsters'])),
-                       own['lp'] < other['lp']]
-            features = []
-            for option in request.options:
-                kind = str(option.kind)
-                code = (option.details or {}).get('code',0)
-                features.append([kind, f'{kind}@{code}'] +
-                                [f'{kind}/{i}/{v}' for i,v in enumerate(context)])
-            logits = [sum(policy['weights'].get(k,0.) for k in row) for row in features]
-            peak = max(logits)
-            probs = [math.exp(v-peak) for v in logits]
-            index = self.policy_rng.choices(range(len(probs)), weights=probs)[0]
-            option = request.options[index]
-            self.action = dict(label=option.label,source='policy',scores=[],batches=[],ms=0,
-                               rl=dict(features=features,index=index))
-            sim.commit(None)
-            return [option.id], None
         branch = config.get('branch')
         if branch and branch.get('route') and self.team==branch['team']:
             n=getattr(self,'reference_moves',0)

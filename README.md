@@ -1,7 +1,5 @@
 # Lumen’s Call Plus 增强包
 
-[Linux / H800 training and Windows model installation](training/README.md)
-
 Windows 版中文汉化与离线决斗搜索预算扩展，可单独启用或同时安装。
 
 ## 使用
