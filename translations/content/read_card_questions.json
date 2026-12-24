@@ -2,7 +2,7 @@
  "Is anything on this card limited to once per turn?": "这张卡上有每回合限1次的效果吗？",
  "Does this card target?": "这张卡取对象吗？",
  "Does this card negate anything?": "这张卡会无效什么吗？",
- "Does this card banish anything?": "这张卡会除外什么吗？",
+ "Does this card banish anything, itself included (a cost counts too)?": "这张卡是否会除外任何卡（包括自身，作为代价也算）？",
  "Does this card make anyone discard (a cost counts too)?": "这张卡会让任何人丢弃手卡吗（作为代价也算）？",
  "Does this card Special Summon anything, itself included?": "这张卡会特殊召唤怪兽吗（包括自身）？",
  "How many LP does this card make you pay?": "这张卡要你支付多少基本分？",

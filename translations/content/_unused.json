@@ -234,5 +234,19 @@
  "If the opponent makes more than 5 Special Summons in one turn, the Endless Roach effect becomes active afterwards (draw a card per Special Summon). If it empties your Deck, you don't lose at once: you play one last turn first.": "如果对手在一个回合中特殊召唤超过5次，「无尽蟑螂」的效果会在之后生效（每次特殊召唤抽1张卡）。如果因此导致卡组抽空，你不会立刻落败，而是先进行最后一个回合。",
  "Once per Duel, when you or your teammate would take 1500 or more battle damage from one attack, either of you may make it 0. Saved only your teammate: you draw 1 card.": "每场决斗1次，你或队友要因1次攻击受到1500以上战斗伤害时，你们任意一人可让该伤害变为0。若只救了队友：你抽1张卡。",
  "See the next 3 map nodes": "查看接下来3个地图节点",
- "After this card resolves, gain 100 LP. On a Continuous Spell or Trap, gain 50 LP instead after its activation and after each of its effects that starts a Chain Link resolves.": "这张卡的效果处理后，回复100基本分。若为永续魔法或陷阱，改为在其发动处理后及每次会组成连锁块的效果处理后回复50基本分。"
+ "After this card resolves, gain 100 LP. On a Continuous Spell or Trap, gain 50 LP instead after its activation and after each of its effects that starts a Chain Link resolves.": "这张卡的效果处理后，回复100基本分。若为永续魔法或陷阱，改为在其发动处理后及每次会组成连锁块的效果处理后回复50基本分。",
+ "Lose 50 LP when starting a duel": "决斗开始时失去50基本分",
+ "Lose {p0} LP when starting a duel": "决斗开始时失去{p0}基本分",
+ "Does this card banish anything?": "这张卡会除外什么吗？",
+ "Once per duel, when you Normal or Special Summon a monster, you may equip it with a Level 4 or lower monster from either Graveyard: it gains that one's original ATK, and the equip is destroyed.": "每场决斗1次，自己通常召唤或特殊召唤怪兽时，可以将双方墓地中1只4星以下的怪兽当作装备卡给那只召唤的怪兽装备。被召唤的怪兽的攻击力上升装备怪兽的原本攻击力，装备卡被破坏。",
+ "Once per duel, when you Normal or Special Summon a monster, you may equip it with a Level 4 or lower monster from either Graveyard: it gains that one's original ATK, and the equip is destroyed in its place.": "每场决斗1次，自己通常召唤或特殊召唤怪兽时，可以将双方墓地中1只4星以下的怪兽当作装备卡给那只召唤的怪兽装备。被召唤的怪兽的攻击力上升装备怪兽的原本攻击力，其将被破坏时，作为代替破坏那张装备卡。",
+ "Gain 1 key (max 7) per duel won in which no teammate's LP dropped below half their starting LP. The Final Boss starts with 1000 LP less per key; at 7 keys, both players start with 1 extra card.": "每赢得一场所有队友基本分都未跌破初始一半的决斗，获得1把钥匙（上限7）。每有1把钥匙，最终首领的初始基本分减少1000；拥有7把钥匙时，双方玩家开局多1张卡。",
+ "Touch the tablet: a copy of a card in your deck (up to 3 copies)": "触摸石板：获得卡组中一张卡的复制（最多3张）",
+ "Play three: a card of your choice is copied until you have 3": "三积：复制你选择的一张卡，直到你拥有3张",
+ "One servant offered, one tribute paid, and the white dragon joins the raid.": "献上一名仆从，付出一次解放，白龙便加入突袭。",
+ "With but one servant at your command, the white dragon waits within your hand.": "你麾下只有一名仆从，白龙只能在手卡中等待。",
+ "If the opponent controls a monster and you control none, you can Special Summon this card from your hand (once per turn).": "对手场上有怪兽而自己场上没有怪兽的场合，可以把这张卡从手卡特殊召唤（每回合1次）。",
+ "While face-up on the field it has no Attribute and is unaffected by Field Spells. Once per turn, if it battles a monster whose original ATK is higher than its ATK, its ATK becomes that monster's ATK + 100 during damage calculation only.": "在场上表侧表示存在期间，此卡没有属性，且不受场地魔法影响。每回合1次，若与原本攻击力高于此卡攻击力的怪兽战斗，仅在伤害计算时，此卡攻击力变为那只怪兽的攻击力+100。",
+ "Also treated as a Dragon. Once per Duel, when you Set a Spell or Trap, you can Special Summon this card from your hand.": "也当作龙族使用。每场决斗1次，你盖放魔法或陷阱时，可以从手卡将此卡特殊召唤。",
+ "Its effects ignore their own 'once per turn' and 'you can only use/activate ... once per turn' restrictions. A player can only have 1 Pre-Errata card.": "其效果无视自身的「每回合1次」和「每回合只能使用/发动……1次」限制。每名玩家只能拥有1张「勘误前版」卡。"
 }
