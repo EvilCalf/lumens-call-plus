@@ -30,7 +30,10 @@ class Game:
         try:
             cur = json.loads((DATA_DIR / "updates" / "current.json").read_text(encoding="utf-8"))["update"]
             folder = DATA_DIR / "updates" / f"{cur['commit'][:12]}-{cur['sha256'][:8]}"
-            if (folder / ".complete").is_file() and (folder / "py" / "ygo_host" / "server.py").is_file():
+            # A cached update for an older installation base cannot be loaded by the new sidecar.
+            if (cur.get("base") == manifest.get("base_id")
+                    and (folder / ".complete").is_file()
+                    and (folder / "py" / "ygo_host" / "server.py").is_file()):
                 self.update = folder
         except (OSError, ValueError, KeyError):
             pass

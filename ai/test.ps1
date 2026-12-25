@@ -15,7 +15,8 @@ sys.path.insert(0,'.')
 from lumens_zh import ai
 lab=Path(os.environ['LUMENS_TEST_FOLDER'])
 data=ai.stock_image()
-assert ai.fingerprint(data)==ai.STOCK
+stock=ai.fingerprint(data)
+assert stock in ai.STOCK_TO_PLUS
 image=ai.build(data)
 slots=sorted(ai.slots(data,ai.PATCH_MODULES),key=lambda slot:slot.start)
 assert len(data)==len(image)
@@ -26,7 +27,7 @@ for start, end in zip([0]+[s.stop for s in slots],[s.start for s in slots]+[len(
 (lab/ai.SEARCH_CONFIG).write_bytes(json.dumps({
     'boss_multiplier': int(os.environ['LUMENS_TEST_MULTIPLIER']) or ai.search_multiplier()
 }).encode('ascii'))
-assert ai.fingerprint(image)==ai.PLUS
+assert ai.fingerprint(image)==ai.STOCK_TO_PLUS[stock]
 '@
 if ($LASTEXITCODE) { throw 'AI image or index build failed' }
 Add-Type -TypeDefinition @'

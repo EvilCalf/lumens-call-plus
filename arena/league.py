@@ -158,7 +158,8 @@ def run(args, db):
                         search_config=digest((folder/ai.SEARCH_CONFIG).read_bytes()),
                         runtime=game.runtime.name, core=digest((INTERNAL/'ygo_res/vendor/build/ocgcore.dll').read_bytes()),
                         card_db={p.name:digest(p.read_bytes()) for p in sorted(game.card_db_dir.glob('*.cdb'))},
-                        baseline=ai.STOCK, revision='original', candidate=ai.PLUS,
+                        baseline=ai.fingerprint((folder/'original.bin').read_bytes()), revision='original',
+                        candidate=ai.fingerprint((folder/'plus.bin').read_bytes()),
                         harness={n:digest((Path(__file__).parent/n).read_bytes())
                                    for n in ('league.py','engine.py','seat.py','decks.py')},
                         rounds=args.rounds, seed=args.seed, lp=args.lp, speed=speed,

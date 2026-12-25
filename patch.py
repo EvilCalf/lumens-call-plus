@@ -623,6 +623,9 @@ def extract():
 
     def walk(node, key, cat):
         if isinstance(node, str):
+            # Legendary puzzle summon values are rule identifiers, not dialogue.
+            if cat == "legendary_puzzles" and key == "summon":
+                return
             if key in PROSE_KEYS and node not in names and node not in unsafe and _LETTERS.search(node) \
                     and (key != "tags" or " " in node):
                 if node not in content:

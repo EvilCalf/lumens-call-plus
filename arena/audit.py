@@ -106,7 +106,7 @@ def local_manifest(folder, lp):
                 card_db={p.name:digest(p.read_bytes()) for p in sorted(game.card_db_dir.glob('*.cdb'))},
                 harness={n:digest((Path(__file__).parent/n).read_bytes())
                          for n in ('engine.py','seat.py','decks.py')},
-                candidate=ai.PLUS,
+                candidate=ai.fingerprint((folder/'plus.bin').read_bytes()),
                 baseline=ai.fingerprint((folder/'original.bin').read_bytes()), revision='original',
                 lp=lp, speed=None, max_jobs=0)
 
@@ -126,7 +126,8 @@ def environment(manifest, folder):
     prepare(folder)
     if digest((folder/ai.SEARCH_CONFIG).read_bytes()) != manifest.get('search_config'):
         raise ValueError('league search config has changed')
-    if ai.PLUS != manifest['candidate'] or ai.STOCK != manifest['baseline']:
+    if (ai.fingerprint((folder/'plus.bin').read_bytes()) != manifest['candidate'] or
+            ai.fingerprint((folder/'original.bin').read_bytes()) != manifest['baseline']):
         raise ValueError('league AI has changed')
     return decks,'original'
 

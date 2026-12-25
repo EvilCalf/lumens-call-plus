@@ -67,17 +67,22 @@ EXPANDED_V1 = "5d36a69c3ad00a4a596c1c525e16c30c9ac66665adc4b8fe7bfa27ed9c957077"
 EXPANDED_V2 = "a23f384fbf3f3c7fac94b24fbe68dd4fe3aa6835881f86f705881aeb1064a15f"
 EXPANDED_V3 = "8eb07889317881bb27022f73ef17d21101f8462f04aa16f0093ee19bd1d66f75"
 PLUS = "ed8c2d974708bc05e9f9885dee4ba9a6ad064d009cb89f8ba370dc651ec3df79"
+STOCK_2083 = "c343c0ef2b5efb6e36a0a559468629b0f0efe9cbd7083a89fbd725ad7287e378"
+PLUS_2083 = "2283e9e08fee2ed003ccca874c20f040847026a7f1634ddba9c2786253658606"
+STOCK_TO_PLUS = {STOCK: PLUS, STOCK_2083: PLUS_2083}
+PLUS_TO_STOCK = {plus: stock for stock, plus in STOCK_TO_PLUS.items()}
 LABEL = "原版扩展搜索"
 LEGACY_INDEX = "lumens-plus-effects-v6.json.z"
-# Installed builds whose AI modules match STOCK and pass ai/test.ps1 and arena/smoke.py.
-GAME_VERSIONS = ("0.2.2075", "0.2.2079")
+# Installed builds whose AI modules match a known stock fingerprint and pass the regression checks.
+GAME_VERSIONS = ("0.2.2075", "0.2.2079", "0.2.2083")
 VERSIONS = {STOCK: "原版", V3: "V3", V4: "V4", V4_PLUS: "V4",
             V5: "V5", V51: "V5.1", V55: "V5.5", V56: "V5.6", V57: "V5.7",
             V58: "V5.8", V60: "V6.0", V61: "V6.1", V62: "V6.2", V63: "V6.3",
             V64: "V6.4", V65: "V6.5", V651: "V6.5.1", V66: "V6.6", V661: "V6.6.1",
             V662: "V6.6.2", V663: "V6.6.3", V664: "V6.6.4", V665: "V6.6.5", V666: "V6.6.6", V667: "V6.6.7", V668: "V6.6.8", V669: "V6.6.9", V6610: "V6.6.10", V6611: "V6.6.11", V6612: "V6.6.12", V6613: "V6.6.13", V6614: "V6.6.14", V6615: "V6.6.15", V6616: "V6.6.16", V6617: "V6.6.17", V6618: "V6.6.18", V70: "V7.0", V71: "V7.1", V72: "V7.2", V73_DEV: "V7.3 preview", V73: "V7.3", V74: "V7.4", V75: "V7.5",
             EXPANDED_V1: "原版扩展搜索（旧预算）", EXPANDED_V2: "原版扩展搜索（旧预算）",
-            EXPANDED_V3: "原版扩展搜索（旧预算）", PLUS: LABEL}
+            EXPANDED_V3: "原版扩展搜索（旧预算）", PLUS: LABEL,
+            STOCK_2083: "原版", PLUS_2083: LABEL}
 
 
 def slots(binary, modules=MODULES):
@@ -114,8 +119,7 @@ def search_config():
 
 
 def backup_path():
-    # The six AI modules are identical in every supported build, so one stock copy serves all of them.
-    # Game updates replace the sidecar folder, so a backup there always matches the installed build.
+    # A backup is only valid for the matching stock fingerprint and slot lengths.
     current = host.HOST.with_name("ygo-host.pre-ai.bak")
     legacy = host.HOST.with_name("ygo-host.pre-ai-2075.bak")
     return legacy if legacy.exists() and not current.exists() else current
@@ -128,19 +132,23 @@ def stock_image():
 
 def restore_slots(current):
     version = fingerprint(current)
-    if version == STOCK:
+    if version in STOCK_TO_PLUS:
         return current
     if version not in VERSIONS:
         raise ValueError("不支持此 AI 版本")
     original = backup_path().read_bytes()
-    if fingerprint(original) != STOCK:
+    expected = PLUS_TO_STOCK.get(version, STOCK)
+    if fingerprint(original) != expected:
         raise ValueError("原版 AI 备份校验失败")
     output = bytearray(current)
     for dest, src in zip(slots(current, RESTORE_MODULES), slots(original, RESTORE_MODULES)):
         if dest.stop - dest.start != src.stop - src.start:
             raise ValueError("AI 模块长度不匹配")
         output[dest] = original[src]
-    return bytes(output)
+    restored = bytes(output)
+    if fingerprint(restored) != expected:
+        raise ValueError("原版 AI 还原校验失败")
+    return restored
 
 
 def status():
@@ -148,7 +156,7 @@ def status():
         value = fingerprint(host.HOST.read_bytes())
     except (OSError, KeyError, ValueError, EOFError):
         return "无法识别"
-    if value == PLUS:
+    if value in PLUS_TO_STOCK:
         try:
             factor = search_multiplier(host.HOST.parent / "_internal" / SEARCH_CONFIG)
             return f"{LABEL}（Boss × {factor}）"
@@ -170,7 +178,8 @@ sys.exit(runtime.PyRun_SimpleString(b"exec(open('build.py','rb').read())") != 0)
 
 
 def build(original):
-    if fingerprint(original) != STOCK:
+    expected = STOCK_TO_PLUS.get(fingerprint(original))
+    if expected is None:
         raise ValueError("仅可在原版 AI 上调整搜索预算")
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
@@ -185,7 +194,7 @@ def build(original):
                 [0] + [slot.stop for slot in patched],
                 [slot.start for slot in patched] + [len(original)])):
         raise ValueError("搜索预算以外的主机内容发生变化")
-    if fingerprint(result) != PLUS:
+    if fingerprint(result) != expected:
         raise ValueError("扩展搜索模块校验失败")
     return result
 
@@ -195,8 +204,10 @@ def change(enable):
     current = host.HOST.read_bytes()
     stock = restore_slots(current)
     result = build(stock) if enable else stock
-    if enable and not backup_path().exists():
-        host._atomic(backup_path(), stock)
+    if enable:
+        backup = backup_path()
+        if not backup.exists() or fingerprint(backup.read_bytes()) != fingerprint(stock):
+            host._atomic(backup, stock)
     if host.HOST.read_bytes() != current:
         raise ValueError("主机文件已变化，请重新操作")
     internal = host.HOST.parent / "_internal"
