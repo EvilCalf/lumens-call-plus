@@ -44,7 +44,7 @@ class Game:
         out = []
         if self.update is not None:
             out.append(self.update / "tree")
-        if (self.runtime / "client").is_dir():
+        if not getattr(self, "update_only", False) and (self.runtime / "client").is_dir():
             out.append(self.runtime)
         return out
 

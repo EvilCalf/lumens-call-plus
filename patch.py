@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lumens_zh import ai, dicts, frozen_host, jspatch, online_ai, pyextract, tables, zhdb  # noqa: E402
 from lumens_zh.collection_zh import localize_collection  # noqa: E402
 from lumens_zh.jslex import Tpl  # noqa: E402
-from lumens_zh.paths import GAME, ROOT, Backups, Game  # noqa: E402
+from lumens_zh.paths import DATA_DIR, GAME, ROOT, Backups, Game  # noqa: E402
 
 HOOK_SRC = ROOT / "lumens_zh" / "zh_hook.py"
 INJECT_MARK = "# zh-patch: translate what the page gets"
@@ -265,6 +265,10 @@ def apply(level):
         _say("游戏正在运行：请先关闭游戏再打补丁。")
         return
     game, backups = Game(), Backups()
+    if game.update is None:
+        _say("请先启动游戏，等待在线更新完成后完全退出，再应用汉化。内置资源不会被修改。")
+        return False
+    game.update_only = True
     _say(f"游戏版本 {game.version}；文件位置：{', '.join(str(r) for r in game.roots)}")
     if not game.roots:
         _say("找不到游戏资源目录。请先启动并关闭游戏，或检查游戏数据目录。")
@@ -280,6 +284,15 @@ def apply(level):
     hook_data, js_templates = build_tables(game, level, unsafe)
     exact, names = hook_data["exact"], hook_data["names"]
 
+    complete = game.update / ".complete"
+    try:
+        manifest = json.loads(complete.read_text(encoding="utf-8"))
+        if not isinstance(manifest.get("sizes"), dict):
+            raise ValueError("更新缓存清单格式不受支持")
+    except (OSError, ValueError) as exc:
+        _say("无法读取更新缓存清单：", exc)
+        return False
+    backups.keep(complete)
     if game.host_pkg is not None:
         server = game.host_pkg / "server.py"
         backups.keep(server)
@@ -570,6 +583,15 @@ def apply(level):
         html = html.replace("</head>", '  <link rel="stylesheet" href="/zh-fix.css">\n  </head>', 1)
         _write(index, html.replace("<script", '<script src="/zh-caps.js"></script>\n    <script', 1))
     _say(f"界面脚本：{files} 个文件，{texts} 处文字，{sites} 处类型/属性名")
+    # The sidecar uses the local update's size inventory when checking its cache.
+    # Keep its original in Backups so restore also restores the inventory.
+    prefix = game.update.relative_to(DATA_DIR).as_posix() + "/"
+    for key in backups.index["changed"]:
+        if key.startswith(prefix):
+            relative = key[len(prefix):]
+            if relative in manifest["sizes"] and (DATA_DIR / key).is_file():
+                manifest["sizes"][relative] = (DATA_DIR / key).stat().st_size
+    _write(complete, json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
     _rotate_misses()
     _say(f"完成：{level} 级汉化。重新启动游戏后生效。")
     return True
