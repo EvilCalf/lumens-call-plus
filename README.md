@@ -256,3 +256,9 @@ python\python.exe -c "import sys;sys.path.insert(0,'.');from lumens_zh import ta
 
 - 中文卡名、卡片效果、系统字符串：[mycard/ygopro-database](https://github.com/mycard/ygopro-database) `locales/zh-CN`
 - 游戏内容、界面、主机文字：AI 翻译 + 人工修正，术语见 `translations/GLOSSARY.md`
+
+## Electron 数据目录
+
+运行补丁时，脚本会将便携版 Electron 数据放在 `data/electron-data`，并将 Windows 的 `%APPDATA%\Lumens Call` 目录联接直接指向该目录。确认链接更新后，脚本会移除游戏旁多余的 `electron-data` 联接。迁移前请关闭游戏。
+
+脚本遇到独立目录冲突或权限不足会停止，避免覆盖已有数据。更新 C 盘联接需要对该目录有写入权限。

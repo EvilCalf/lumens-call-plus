@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lumens_zh import ai, dicts, frozen_host, jspatch, online_ai, pyextract, tables, zhdb  # noqa: E402
+from lumens_zh import ai, dicts, electron_data, frozen_host, jspatch, online_ai, pyextract, tables, zhdb  # noqa: E402
 from lumens_zh.collection_zh import localize_collection  # noqa: E402
 from lumens_zh.jslex import Tpl  # noqa: E402
 from lumens_zh.paths import DATA_DIR, GAME, ROOT, Backups, Game  # noqa: E402
@@ -845,6 +845,11 @@ def menu():
 
 
 def main(argv):
+    try:
+        electron_data.ensure(GAME)
+    except OSError as exc:
+        _say("Electron 数据目录迁移失败：", exc)
+        return 1
     if not argv or argv[:1] == ["menu"]:
         menu()
     elif argv in (["ai", "on"], ["ai", "off"], ["plus"], ["reset"]):
