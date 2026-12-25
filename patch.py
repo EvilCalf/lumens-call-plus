@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lumens_zh import ai, dicts, frozen_host, jspatch, pyextract, tables, zhdb  # noqa: E402
+from lumens_zh import ai, dicts, frozen_host, jspatch, online_ai, pyextract, tables, zhdb  # noqa: E402
 from lumens_zh.collection_zh import localize_collection  # noqa: E402
 from lumens_zh.jslex import Tpl  # noqa: E402
 from lumens_zh.paths import GAME, ROOT, Backups, Game  # noqa: E402
@@ -743,6 +743,8 @@ def status():
     ui_applied = any((root / "client" / "dist" / "zh-caps.js").is_file() for root in game.roots)
     _say("汉化状态:", "已安装" if applied else "仅界面" if ui_applied else "未安装")
     _say("安装版 AI:", ai.status())
+    if game.update is not None:
+        _say("在线更新 AI:", online_ai.status(game))
     for name in ("content", "ui", "host", "effects", "system"):
         data = tables.load(name)
         if data:
@@ -773,15 +775,23 @@ def change_ai(enable, both=False):
         _say("请完全关闭游戏后再操作。")
         return False
     game = Game()
-    if enable and (game.version not in ai.GAME_VERSIONS or game.host_pkg is not None):
+    if enable and game.version not in ai.GAME_VERSIONS:
         _say(f"扩展搜索仅适配 {' / '.join(ai.GAME_VERSIONS)} 安装版主机。可单独选择汉化。")
         return False
     if both and enable and not game.roots:
         _say("请先启动游戏一次并关闭，以生成汉化资源。")
         return False
     try:
-        ai.change(enable)
+        changes = online_ai.plan(game, enable)
+        online_ai.apply(changes)
+        try:
+            ai.change(enable)
+        except (OSError, ValueError, KeyError, EOFError, subprocess.CalledProcessError):
+            online_ai.apply([(p, after, before) for p, before, after in changes])
+            raise
         _say("安装版 AI:", ai.status())
+        if game.update is not None:
+            _say("在线更新 AI:", online_ai.status(game))
         if both:
             if enable:
                 return bool(apply(3))

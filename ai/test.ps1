@@ -1,10 +1,11 @@
 # Run in a fresh PowerShell process. Requires the installed game data and a compatible host.
-param([int]$Multiplier = 0)
+param([int]$Multiplier = 0, [switch]$Online)
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 $testDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
 $env:LUMENS_TEST_FOLDER = $testDir.FullName
 $env:LUMENS_TEST_MULTIPLIER = "$Multiplier"
+$env:LUMENS_TEST_ONLINE = "$([int]$Online.IsPresent)"
 try {
 & .\python\python.exe -B -X utf8 -c @'
 import json
@@ -12,7 +13,8 @@ import os
 import sys
 from pathlib import Path
 sys.path.insert(0,'.')
-from lumens_zh import ai
+from lumens_zh import ai, online_ai
+from lumens_zh.paths import Game
 lab=Path(os.environ['LUMENS_TEST_FOLDER'])
 data=ai.stock_image()
 stock=ai.fingerprint(data)
@@ -28,6 +30,15 @@ for start, end in zip([0]+[s.stop for s in slots],[s.start for s in slots]+[len(
     'boss_multiplier': int(os.environ['LUMENS_TEST_MULTIPLIER']) or ai.search_multiplier()
 }).encode('ascii'))
 assert ai.fingerprint(image)==ai.STOCK_TO_PLUS[stock]
+if os.environ['LUMENS_TEST_ONLINE']=='1':
+    game=Game()
+    assert game.update is not None
+    sources={}
+    for module,suffix in online_ai.suffixes().items():
+        path=game.update/'py'/(module.replace('.','/')+'.py')
+        base=online_ai._stock(module,path.read_bytes(),suffix)
+        sources[module]={'original':base.decode('utf8'), 'patched':(base+suffix).decode('utf8')}
+    (lab/'online.json').write_text(json.dumps({'root':str(game.update/'py'),'sources':sources}),encoding='utf8')
 '@
 if ($LASTEXITCODE) { throw 'AI image or index build failed' }
 Add-Type -TypeDefinition @'
@@ -57,12 +68,32 @@ entries=dict(marshal.loads(im[s+int.from_bytes(im[s+8:s+12],'big'):]))
 internal=sys.path[1]
 sys._MEIPASS=internal
 import _frozen_importlib as bootstrap
+online=None
 class Loader:
+ def source(self,name):
+  if online is None:return None
+  base=os.path.join(online['root'],*name.split('.'))
+  pkg=os.path.join(base,'__init__.py')
+  if os.path.isfile(pkg):return pkg,True
+  if os.path.isfile(base+'.py'):return base+'.py',False
+  return None
  def find_spec(self,fullname,path=None,target=None):
+  source=self.source(fullname)
+  if source:return bootstrap.spec_from_loader(fullname,self,is_package=source[1])
   if fullname in entries:
    return bootstrap.spec_from_loader(fullname,self,is_package=bool(entries[fullname][0]))
  def create_module(self,spec):return None
  def exec_module(self,m):
+  source=self.source(m.__name__)
+  if source:
+   m.__file__,pkg=source
+   if pkg:m.__path__=[os.path.dirname(m.__file__)]
+   if m.__name__ in online['sources']:
+    code=online['sources'][m.__name__]['patched']
+   else:
+    with open(m.__file__,'rb') as f:code=f.read()
+   exec(compile(code,m.__file__,'exec'),m.__dict__)
+   return
   pkg,o,n=entries[m.__name__]
   p=os.path.join(internal,*m.__name__.split('.'))
   m.__file__=os.path.join(p,'__init__.py') if pkg else p+'.py'
@@ -72,6 +103,9 @@ import _struct
 sys.modules['struct']=_struct
 sys.meta_path.insert(0,Loader())
 import json
+if os.path.isfile(os.path.join(lab,'online.json')):
+ with open(os.path.join(lab,'online.json'),encoding='utf8') as f:
+  online=json.load(f)
 from types import ModuleType
 name='ygo_ai.search.simulator'
 pkg,o,n=entries[name]
@@ -88,10 +122,15 @@ def verified_original(module):
  return base
 base=verified_original(name)
 verified_original('ygo_ai.factory')
+if online:
+ base=compile(online['sources'][name]['original'],name,'exec')
 from ygo_ai.search.simulator import TIER_BUDGETS, SearchBudget
 from ygo_ai import factory
 from ygo_ai.config import AISettings, BackendKind
 from ygo_ai.types import Tier
+if online:
+ assert factory.__file__.startswith(online['root'])
+ assert sys.modules[name].__file__.startswith(online['root'])
 patched_module=sys.modules[name]
 original_module=ModuleType(name)
 sys.modules[name]=original_module
@@ -117,5 +156,6 @@ if ($status -ne 0) { throw 'AI regression failed' }
     Remove-Item -LiteralPath (Join-Path $testDir.FullName 'original.bin') -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $testDir.FullName 'plus.bin') -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $testDir.FullName 'lumens-plus-search.json') -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $testDir.FullName 'online.json') -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $testDir.FullName
 }

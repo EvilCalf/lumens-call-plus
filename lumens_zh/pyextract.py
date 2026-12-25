@@ -9,7 +9,7 @@ _LOG_NAMES = {"logger", "logging", "log", "_log", "LOGGER"}
 _QUIET_CALLS = {"get", "getattr", "setattr", "hasattr", "startswith", "endswith", "split", "rsplit", "join",
                 "compile", "match", "search", "sub", "findall", "fullmatch", "replace", "strip", "Path",
                 "open", "environ", "getenv", "import_module", "Field", "Literal", "TypeVar", "warn",
-                "format", "encode", "decode", "strftime", "strptime", "loads", "dumps", "partition"}
+                "format", "encode", "decode", "strftime", "strptime", "loads", "dumps", "partition", "exec"}
 
 
 def _call_name(call):
